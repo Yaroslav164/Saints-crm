@@ -1,6 +1,7 @@
 "use client";
 
-import { ChevronDownIcon, LogOutIcon } from "lucide-react";
+import { useState } from "react";
+import { ChevronDownIcon, KeyRoundIcon, LogOutIcon } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,12 +13,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { ChangePasswordDialog } from "@/components/layout/ChangePasswordDialog";
 import { useSignOut } from "@/hooks/useSignOut";
 import { initials } from "@/lib/utils";
 import type { CurrentUser } from "@/lib/dal";
 
 export function UserMenu({ user }: { user: CurrentUser }) {
   const { run, pending } = useSignOut();
+  const [changingPassword, setChangingPassword] = useState(false);
 
   return (
     <DropdownMenu>
@@ -39,11 +42,16 @@ export function UserMenu({ user }: { user: CurrentUser }) {
           </Badge>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => setChangingPassword(true)}>
+          <KeyRoundIcon />
+          Change password
+        </DropdownMenuItem>
         <DropdownMenuItem disabled={pending} onSelect={run}>
           <LogOutIcon />
           {pending ? "Signing out…" : "Sign out"}
         </DropdownMenuItem>
       </DropdownMenuContent>
+      <ChangePasswordDialog open={changingPassword} onOpenChange={setChangingPassword} />
     </DropdownMenu>
   );
 }

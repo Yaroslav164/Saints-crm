@@ -27,6 +27,22 @@ export const registerSchema = credentialsSchema.extend({
 });
 export type RegisterForm = z.infer<typeof registerSchema>;
 
+/** Self-service password change: the current password is proven, the new one obeys the same rules. */
+export const passwordChangeSchema = z
+  .object({
+    currentPassword: z.string().min(1, "Required"),
+    newPassword: password,
+  })
+  .refine((value) => value.currentPassword !== value.newPassword, {
+    message: "New password must be different",
+    path: ["newPassword"],
+  });
+export type PasswordChangeForm = z.infer<typeof passwordChangeSchema>;
+
+/** Admin reset: no current password — the admin's session is the authority. */
+export const passwordResetSchema = z.object({ newPassword: password });
+export type PasswordResetForm = z.infer<typeof passwordResetSchema>;
+
 const money = z.coerce.number().min(0, "Cannot be negative").max(100_000_000, "Too large");
 const counter = z.coerce.number().int("Whole numbers only").min(0).max(10_000_000_000);
 

@@ -2,12 +2,17 @@ import { connection } from "next/server";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
 import { ApiError, conflict, readJson, toResponse } from "@/lib/http";
+import { clientIp, enforceRateLimit } from "@/lib/rate-limit";
 import { fieldErrors, registerSchema } from "@/lib/validations";
 
 export async function POST(request: Request) {
   await connection();
 
   return toResponse(async () => {
+    // Every attempt counts, valid or not — mass account creation is the abuse
+    // this endpoint is exposed to, since registration is deliberately public.
+    enforceRateLimit(`register:ip:${clientIp(request)}`, 30, 10 * 60_000);
+
     const parsed = registerSchema.safeParse(await readJson(request));
     if (!parsed.success) {
       throw new ApiError(422, "Validation failed", fieldErrors(parsed.error));

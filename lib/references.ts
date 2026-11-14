@@ -1,4 +1,5 @@
 import { revalidateTag } from "next/cache";
+import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/db";
 import { notFound, ApiError } from "@/lib/http";
 import type { CurrentUser } from "@/lib/dal";
@@ -7,6 +8,8 @@ import type {
   GeoUpdateForm,
   OfferForm,
   OfferUpdateForm,
+  PasswordChangeForm,
+  PasswordResetForm,
   SettingsForm,
   TagForm,
   TagUpdateForm,
@@ -334,6 +337,38 @@ export async function deleteUser(current: CurrentUser, id: string): Promise<Remo
   await prisma.user.delete({ where: { id } });
   invalidateReferences();
   return { id, label: row.name };
+}
+
+/**
+ * Self-service password change. The current password is proven with the same
+ * bcrypt compare as sign-in; a wrong one is a field error so the form can point
+ * at it. Sessions are JWTs and stay valid after the change — the re-check in
+ * lib/auth.ts watches isActive/role, not the password.
+ */
+export async function changeOwnPassword(current: CurrentUser, data: PasswordChangeForm): Promise<{ ok: true }> {
+  const row = await prisma.user.findUnique({ where: { id: current.id }, select: { passwordHash: true } });
+  if (!row) throw notFound("User not found");
+
+  const valid = await bcrypt.compare(data.currentPassword, row.passwordHash);
+  if (!valid) throw new ApiError(422, "Validation failed", { currentPassword: "Current password is incorrect" });
+
+  await prisma.user.update({
+    where: { id: current.id },
+    data: { passwordHash: await bcrypt.hash(data.newPassword, 10) },
+  });
+  return { ok: true };
+}
+
+/** Admin reset: the admin's session is the authority, no current password needed. */
+export async function resetUserPassword(id: string, data: PasswordResetForm): Promise<{ ok: true }> {
+  const row = await prisma.user.findUnique({ where: { id }, select: { id: true } });
+  if (!row) throw notFound("User not found");
+
+  await prisma.user.update({
+    where: { id },
+    data: { passwordHash: await bcrypt.hash(data.newPassword, 10) },
+  });
+  return { ok: true };
 }
 
 const ROI_THRESHOLD_KEY = "roiAlertThreshold";

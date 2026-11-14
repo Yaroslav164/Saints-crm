@@ -1,7 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { KeyRoundIcon } from "lucide-react";
+import toast from "react-hot-toast";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -15,7 +19,8 @@ import {
   RowActions,
 } from "@/components/settings/shared";
 import { useBuyers, useDeleteReference, useSaveReference } from "@/hooks/useReferences";
-import { fieldErrors, userUpdateSchema } from "@/lib/validations";
+import { fetchApi, RequestError } from "@/lib/api-client";
+import { fieldErrors, passwordResetSchema, userUpdateSchema } from "@/lib/validations";
 import { cn, formatDate, initials } from "@/lib/utils";
 import type { Role } from "@/lib/generated/prisma/enums";
 import type { UserRecord } from "@/types";
@@ -34,9 +39,44 @@ export function BuyersTab({ canManage }: { canManage: boolean }) {
   const [removing, setRemoving] = useState<UserRecord | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [resetting, setResetting] = useState<UserRecord | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
+  const [resetErrors, setResetErrors] = useState<Record<string, string>>({});
 
   const save = useSaveReference<UserRecord>("users", "Account", () => setEditing(null));
   const remove = useDeleteReference("users", "Account");
+
+  const reset = useMutation({
+    mutationFn: ({ id, newPassword }: { id: string; newPassword: string }) =>
+      fetchApi<{ ok: true }>(`/api/users/${id}/password`, { method: "PUT", body: JSON.stringify({ newPassword }) }),
+    onSuccess: () => {
+      toast.success(`Password reset for ${resetting?.name ?? "account"} — share it with them`);
+      setResetting(null);
+      setResetPassword("");
+      setResetErrors({});
+    },
+    onError: (error: Error) => {
+      if (error instanceof RequestError && error.fields) setResetErrors(error.fields);
+      toast.error(error.message);
+    },
+  });
+
+  const openReset = (target: UserRecord) => {
+    setResetPassword("");
+    setResetErrors({});
+    setResetting(target);
+  };
+
+  const submitReset = () => {
+    if (!resetting) return;
+    const parsed = passwordResetSchema.safeParse({ newPassword: resetPassword });
+    if (!parsed.success) {
+      setResetErrors(fieldErrors(parsed.error));
+      return;
+    }
+    setResetErrors({});
+    reset.mutate({ id: resetting.id, newPassword: parsed.data.newPassword });
+  };
 
   const openForm = (target: UserRecord) => {
     setDraft({ name: target.name, email: target.email, role: target.role, isActive: target.isActive });
@@ -100,7 +140,14 @@ export function BuyersTab({ canManage }: { canManage: boolean }) {
               <span className="hidden w-20 shrink-0 text-right text-xs text-muted-foreground sm:block">
                 {PluralBundles(row.bundleCount)}
               </span>
-              {canManage && <RowActions canManage onEdit={() => openForm(row)} onDelete={() => setRemoving(row)} hideDelete={row.isSelf} />}
+              {canManage && (
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button type="button" size="icon-sm" variant="ghost" aria-label="Reset password" onClick={() => openReset(row)}>
+                    <KeyRoundIcon />
+                  </Button>
+                  <RowActions canManage onEdit={() => openForm(row)} onDelete={() => setRemoving(row)} hideDelete={row.isSelf} />
+                </div>
+              )}
             </li>
           ))}
         </ul>
@@ -113,7 +160,7 @@ export function BuyersTab({ canManage }: { canManage: boolean }) {
         description={
           editingSelf
             ? "This is your own account: role and access cannot be changed here, so somebody else has to promote you."
-            : "Disabling an account blocks its next sign-in. An open session keeps working until it is signed out."
+            : "Disabling an account blocks sign-in and closes its open sessions within a few minutes. Role changes reach open sessions the same way."
         }
         pending={save.isPending}
         submitLabel="Save changes"
@@ -168,6 +215,26 @@ export function BuyersTab({ canManage }: { canManage: boolean }) {
           if (removing) remove.mutate(removing.id, { onSuccess: () => setRemoving(null) });
         }}
       />
+
+      <RecordDialog
+        open={resetting !== null}
+        onOpenChange={() => setResetting(null)}
+        title={`Reset password for ${resetting?.name ?? "account"}`}
+        description="Set a new password and share it with the account owner. Their open sessions stay signed in."
+        pending={reset.isPending}
+        submitLabel="Set password"
+        onSubmit={submitReset}
+      >
+        <Field id="resetPassword" label="New password" error={resetErrors.newPassword} hint="8–72 characters">
+          <Input
+            id="resetPassword"
+            type="password"
+            autoComplete="new-password"
+            value={resetPassword}
+            onChange={(event) => setResetPassword(event.target.value)}
+          />
+        </Field>
+      </RecordDialog>
     </>
   );
 }

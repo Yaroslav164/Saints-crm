@@ -19,5 +19,7 @@ declare module "next-auth/jwt" {
   interface JWT {
     id?: string;
     role?: Role;
+    /** When isActive/role were last re-read from the database (see lib/auth.ts). */
+    checkedAt?: number;
   }
 }

@@ -28,6 +28,17 @@ export async function fetchApi<T>(path: string, init?: RequestInit): Promise<T> 
   const payload = (await response.json().catch(() => null)) as ApiEnvelope<T> | null;
 
   if (!response.ok) {
+    // An expired session must land on the sign-in screen, not on a toast the
+    // user has to interpret. Full navigation (not router.push) so every React
+    // Query cache entry dies with the page; `from` brings the user back after
+    // sign-in. Auth pages are exempt to keep a 401 there from looping.
+    if (response.status === 401 && typeof window !== "undefined" && !window.location.pathname.startsWith("/auth/")) {
+      const from = encodeURIComponent(window.location.pathname + window.location.search);
+      // A full load is the point: router.push would keep the dead session's
+      // React Query cache alive on the sign-in screen.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.assign(`/auth/login?from=${from}`);
+    }
     throw new RequestError(
       payload?.error?.message ?? `Request failed with ${response.status}`,
       response.status,

@@ -53,6 +53,7 @@ async function request(path, { method = "GET", jar, body, form, follow = false }
     location: response.headers.get("location"),
     contentType: response.headers.get("content-type"),
     disposition: response.headers.get("content-disposition"),
+    retryAfter: response.headers.get("retry-after"),
     text,
     json: (() => {
       try {
@@ -1386,6 +1387,182 @@ async function main() {
     "the import account is removable once its bundles are gone",
     removedImporter.status === 200,
     `status ${removedImporter.status}`,
+  );
+
+  // 14. Security hardening — password change/reset, live-session invalidation and
+  // security headers. The two polling checks need the server started with
+  // SESSION_RECHECK_MS=1000 (README «Проверка»); against the 5-minute production
+  // default they time out and say so. Everything here runs on a freshly registered
+  // account that owns nothing and is deleted again at the end of the block.
+  const pwEmail = `smoke-pw-${Date.now()}@saints.com`;
+  const pwAccount = await request("/api/auth/register", {
+    method: "POST",
+    body: { name: "Password Tester", email: pwEmail, password: "saints2026" },
+  });
+  const pwId = pwAccount.json?.data?.id;
+  const pwJar = await signInSession(pwEmail, "saints2026");
+  check(
+    "the password-test account registers and signs in",
+    pwAccount.status === 200 && pwJar.has("authjs.session-token"),
+    `status ${pwAccount.status}`,
+  );
+
+  const anonPassword = await request("/api/users/me/password", {
+    method: "PUT",
+    body: { currentPassword: "saints2026", newPassword: "newSecret2026" },
+  });
+  check("changing a password requires a session", anonPassword.status === 401, `status ${anonPassword.status}`);
+
+  const wrongCurrent = await request("/api/users/me/password", {
+    method: "PUT",
+    jar: pwJar,
+    body: { currentPassword: "not-the-password", newPassword: "newSecret2026" },
+  });
+  check(
+    "a wrong current password is a field error, not a silent change",
+    wrongCurrent.status === 422 && Boolean(wrongCurrent.json?.error?.fields?.currentPassword),
+    `status ${wrongCurrent.status}`,
+  );
+
+  const samePassword = await request("/api/users/me/password", {
+    method: "PUT",
+    jar: pwJar,
+    body: { currentPassword: "saints2026", newPassword: "saints2026" },
+  });
+  check("the new password must differ from the current one", samePassword.status === 422, `status ${samePassword.status}`);
+
+  const pwChanged = await request("/api/users/me/password", {
+    method: "PUT",
+    jar: pwJar,
+    body: { currentPassword: "saints2026", newPassword: "newSecret2026" },
+  });
+  const oldSignIn = await signInSession(pwEmail, "saints2026");
+  const newSignIn = await signInSession(pwEmail, "newSecret2026");
+  check(
+    "the password changes: the old one stops working, the new one signs in",
+    pwChanged.status === 200 && !oldSignIn.has("authjs.session-token") && newSignIn.has("authjs.session-token"),
+    `change ${pwChanged.status}, old signs in: ${oldSignIn.has("authjs.session-token")}, new signs in: ${newSignIn.has("authjs.session-token")}`,
+  );
+
+  const buyerReset = await request(`/api/users/${pwId}/password`, { method: "PUT", jar: buyer, body: { newPassword: "resetByAdmin2026" } });
+  check("only an admin resets another account's password", buyerReset.status === 403, `status ${buyerReset.status}`);
+
+  const adminReset = await request(`/api/users/${pwId}/password`, { method: "PUT", jar, body: { newPassword: "resetByAdmin2026" } });
+  const resetSignIn = await signInSession(pwEmail, "resetByAdmin2026");
+  check(
+    "an admin reset lets the account sign in with the new password",
+    adminReset.status === 200 && resetSignIn.has("authjs.session-token"),
+    `status ${adminReset.status}`,
+  );
+
+  // The change endpoint is rate-limited per account: a stolen session must not
+  // turn into a brute-force of the current password.
+  let pwDenied = null;
+  for (let attempt = 0; attempt < 15 && !pwDenied; attempt++) {
+    const attemptResponse = await request("/api/users/me/password", {
+      method: "PUT",
+      jar: resetSignIn,
+      body: { currentPassword: "guessing", newPassword: "whatever2026" },
+    });
+    if (attemptResponse.status === 429) pwDenied = attemptResponse;
+  }
+  check(
+    "password-change attempts are rate-limited per account",
+    pwDenied !== null && pwDenied.retryAfter !== null,
+    pwDenied ? `retry-after ${pwDenied.retryAfter}` : "no 429 in 15 attempts",
+  );
+
+  // Live-session invalidation: disabling the account must kill the open session,
+  // not just the next sign-in. Polls because the re-check runs on the JWT callback
+  // interval (SESSION_RECHECK_MS).
+  const liveJar = await signInSession(pwEmail, "resetByAdmin2026");
+  const beforeDisable = await request("/api/bundles?pageSize=1", { jar: liveJar });
+  await request(`/api/users/${pwId}`, { method: "PUT", jar, body: { isActive: false } });
+  let disabledStatus = 0;
+  for (let attempt = 0; attempt < 24; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    disabledStatus = (await request("/api/bundles?pageSize=1", { jar: liveJar })).status;
+    if (disabledStatus === 401) break;
+  }
+  check(
+    "a disabled account loses its live session without re-login",
+    beforeDisable.status === 200 && disabledStatus === 401,
+    `before ${beforeDisable.status}, after ${disabledStatus} (server needs SESSION_RECHECK_MS=1000)`,
+  );
+  await request(`/api/users/${pwId}`, { method: "PUT", jar, body: { isActive: true } });
+
+  // Role changes propagate the same way: a promotion must open admin endpoints
+  // on the already-open session.
+  const roleJar = await signInSession(pwEmail, "resetByAdmin2026");
+  const beforePromote = await request("/api/audit?pageSize=1", { jar: roleJar });
+  await request(`/api/users/${pwId}`, { method: "PUT", jar, body: { role: "ADMIN" } });
+  let promotedStatus = 0;
+  for (let attempt = 0; attempt < 24; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    promotedStatus = (await request("/api/audit?pageSize=1", { jar: roleJar })).status;
+    if (promotedStatus === 200) break;
+  }
+  check(
+    "a promotion reaches the open session (admin endpoint opens without re-login)",
+    beforePromote.status === 403 && promotedStatus === 200,
+    `before ${beforePromote.status}, after ${promotedStatus} (server needs SESSION_RECHECK_MS=1000)`,
+  );
+  await request(`/api/users/${pwId}`, { method: "PUT", jar, body: { role: "USER" } });
+
+  const removedPw = await request(`/api/users/${pwId}`, { method: "DELETE", jar });
+  check("the password-test account is removable again", removedPw.status === 200, `status ${removedPw.status}`);
+
+  const loginHeaders = await fetch(`${base}/auth/login`);
+  const csp = loginHeaders.headers.get("content-security-policy") ?? "";
+  check(
+    "the app answers with security headers",
+    loginHeaders.headers.get("x-content-type-options") === "nosniff" &&
+      loginHeaders.headers.get("referrer-policy") === "strict-origin-when-cross-origin" &&
+      csp.includes("frame-ancestors 'none'"),
+    `nosniff=${loginHeaders.headers.get("x-content-type-options")}, csp ${csp ? "present" : "missing"}`,
+  );
+
+  // 15. Rate limiting on the auth surface. Deliberately the last block: it
+  // exhausts the in-memory registration bucket of this server process, so a
+  // re-run against the same process needs a restart (or the 10-minute window to
+  // pass). The sign-in bucket is keyed by a throwaway email, fresh every run.
+  const rlEmail = `smoke-rl-${Date.now()}@saints.com`;
+  const rlJar = createJar();
+  let loginDenied = null;
+  for (let attempt = 0; attempt < 15 && !loginDenied; attempt++) {
+    const rlCsrf = await request("/api/auth/csrf", { jar: rlJar });
+    const attemptResponse = await request("/api/auth/callback/credentials", {
+      method: "POST",
+      jar: rlJar,
+      form: { csrfToken: rlCsrf.json?.csrfToken ?? "", email: rlEmail, password: "wrong-password", json: "true" },
+    });
+    if (attemptResponse.status === 429) loginDenied = attemptResponse;
+  }
+  check(
+    "repeated failed sign-ins for one email end in 429 with Retry-After",
+    loginDenied !== null && loginDenied.retryAfter !== null,
+    loginDenied ? `retry-after ${loginDenied.retryAfter}` : "no 429 in 15 attempts",
+  );
+
+  const unaffectedSignIn = await signInSession(demo.email, demo.password);
+  check(
+    "the sign-in limit is per email — other accounts are unaffected",
+    unaffectedSignIn.has("authjs.session-token"),
+    "admin signs in while the throwaway email is locked",
+  );
+
+  let registerDenied = null;
+  for (let attempt = 0; attempt < 40 && !registerDenied; attempt++) {
+    const attemptResponse = await request("/api/auth/register", {
+      method: "POST",
+      body: { name: "X", email: "not-an-email", password: "short" },
+    });
+    if (attemptResponse.status === 429) registerDenied = attemptResponse;
+  }
+  check(
+    "registration is rate-limited per IP",
+    registerDenied !== null && registerDenied.retryAfter !== null,
+    registerDenied ? `retry-after ${registerDenied.retryAfter}` : "no 429 in 40 attempts",
   );
 }
 

@@ -72,6 +72,7 @@ AUTH_SECRET=$(openssl rand -base64 32) docker compose up -d --build
 | `npm run start`       | запуск собранного приложения (`npx next start -p 3111` для смока)   |
 | `npm run lint`        | ESLint                                                              |
 | `npm run typecheck`   | `tsc --noEmit`                                                      |
+| `npm test`            | юнит-тесты чистой логики (Vitest, без БД)                           |
 | `npm run smoke`       | end-to-end смоук авторизации (см. «Проверка»)                       |
 | `npm run db:generate` | перегенерация клиента Prisma (обязательна после `git clone`)         |
 | `npm run db:migrate`  | `prisma migrate dev`                                                |
@@ -84,11 +85,21 @@ AUTH_SECRET=$(openssl rand -base64 32) docker compose up -d --build
 
 ```bash
 npm run build
-npx next start -p 3111
+set "SESSION_RECHECK_MS=1000"&& npx next start -p 3111   # Linux/macOS: SESSION_RECHECK_MS=1000 npx next start -p 3111
+npm test
 npm run smoke
 ```
 
-164 проверки. Редирект анонима (307) и редирект с исходным путём (`?from=%2Fbundles`), отсутствие
+Смоук ожидает сервер с `SESSION_RECHECK_MS=1000`: два кейса (отключение аккаунта и повышение
+роли) проверяют, что изменение долетает до **открытой** сессии, и ждут перепроверку JWT опросом.
+С продакшен-интервалом в 5 минут они не дождутся и честно упадут с подсказкой.
+
+Последний блок смоука намеренно исчерпывает in-memory лимит регистрации (30 попыток / 10 мин
+на IP), поэтому повторный прогон против **того же процесса** требует рестарта сервера или
+ожидания окна; против свежей сборки/контейнера — без оговорок. Лимит входа привязан к email,
+и смоук бьёт по одноразовому адресу, так что демо-аккаунты не блокируются.
+
+179 проверок. Редирект анонима (307) и редирект с исходным путём (`?from=%2Fbundles`), отсутствие
 утечки данных при фальшивой cookie и при этом честный редирект в потоке, маппинг
 `/login → /auth/login`, страницы входа и регистрации, создание/дубликат/валидация аккаунта,
 CSRF, credentials-логин, роль и id в сессии, доступность формы входа при наличии cookie,
@@ -137,6 +148,17 @@ CSRF, credentials-логин, роль и id в сессии, доступнос
 доступности, порог алертов, ГЕО временной связки) возвращаются на место — поэтому счётчики и
 список команды не ползут от прогона к прогону.
 
+Блок безопасности (этап улучшений P0) проверяет на отдельном одноразовом аккаунте: смену
+пароля (неверный текущий — полевая ошибка, новый должен отличаться, старый перестаёт работать),
+сброс пароля админом (байеру 403), лимит попыток смены пароля, инвалидацию **открытой** сессии
+при отключении аккаунта и повышение роли без релогина, security-заголовки (nosniff,
+Referrer-Policy, CSP с `frame-ancestors 'none'`), 429 с `Retry-After` на перебор пароля по email
+(другие аккаунты не страдают) и лимит регистрации по IP. Аккаунт удаляется в конце блока.
+
+Юнит-тесты (`npm test`, Vitest) покрывают чистую логику без БД: rate limiter (окна, ключи,
+Retry-After) и `clientIp`. Клиентские сценарии P0 (диалоги пароля в обеих темах, 401-редирект
+с `?from`) проверены через CDP headless Edge — смоук ходит в API и рендер не видит.
+
 ## API
 
 Все эндпоинты требуют сессию (кроме `POST /api/auth/register`), отвечают `{ data }` или
@@ -173,6 +195,8 @@ CSRF, credentials-логин, роль и id в сессии, доступнос
 | `PUT/DELETE` | `/api/tags/[id]` | обновление / удаление со снятием метки со связок |
 | `GET` | `/api/users` | аккаунты с ролями и правами — **только админ** |
 | `PUT/DELETE` | `/api/users/[id]` | имя / email / роль / доступность; удаление — если аккаунт ничего не ведёт |
+| `PUT` | `/api/users/me/password` | смена своего пароля: `{ currentPassword, newPassword }`, лимит 10 попыток / 15 мин |
+| `PUT` | `/api/users/[id]/password` | сброс пароля аккаунта — **только админ**, `{ newPassword }` |
 | `GET/PUT` | `/api/settings` | порог ROI-алертов: читают все, пишет админ |
 
 Форма создания/редактирования — модалка на React Hook Form + той же Zod-схеме, что и на сервере;
@@ -256,7 +280,9 @@ CR, ROI, ROAS и прибыль считаются на лету по мере �
 Плюс два правила, без которых CRM умеет закрыть сама себя: админ не может снять доступ с *себя*
 и не может понизить или отключить *последнего* админа (`authorize()` не пускает отключённый
 аккаунт, так что с одним-единственным админом это был бы конец работы). Отключение блокирует
-следующий вход, но не активную сессию — JWT живёт до выхода, и экран говорит об этом прямо.
+и следующий вход, и **открытые сессии**: JWT перепроверяется по БД раз в `SESSION_RECHECK_MS`
+(5 минут по умолчанию), так что отключённый аккаунт теряет доступ без релогина; смена роли
+долетает до открытых вкладок тем же механизмом.
 
 Каждая запись в справочник инвалидирует **оба** кэш-тега — `facets` (опции фильтров и формы) и
 `dashboard` (в топ-5 на главной имена оффера и байера печатаются прямо из кэшированной
@@ -417,6 +443,32 @@ is deprecated and will be removed in pg@9.0.
    компонента при отсутствии сессии редиректит на служебный `/login` и `pages.signIn`
    в этом пути не учитывает; вместо дубля страницы внутренний адрес мапится на реальную
    форму входа.
+4. **Перепроверка JWT (`lib/auth.ts`)** — раз в `SESSION_RECHECK_MS` (5 минут по умолчанию,
+   смоук ставит 1000) jwt-колбэк перечитывает `isActive`/`role` из БД. Отключённый или
+   удалённый аккаунт получает пустой токен, и открытая сессия умирает без релогина; смена
+   роли долетает до открытых вкладок тем же механизмом. Срок жизни сессии — 7 дней
+   (`session.maxAge`), а не дефолтные 30. Страничный `getSessionUser` живёт в приватном
+   кэше браузера, поэтому на страницах изменение может долетать чуть дольше, чем в API.
+5. **Rate limiting (`lib/rate-limit.ts`)** — in-memory фиксированные окна на auth-поверхности:
+   вход 10 попыток / 15 мин на email + 300 / 15 мин на IP, регистрация 30 / 10 мин на IP,
+   смена пароля 10 / 15 мин на аккаунт, сброс админом 30 / 15 мин. Ответ — 429 с
+   `Retry-After` в общем конверте `{ error }`. Лимитер живёт в процессе: рестарт его
+   обнуляет, для одного контейнера внутренней CRM это осознанный размер. IP берётся из
+   левого `X-Forwarded-For`, поэтому за прокси заголовок должен ставить сам прокси.
+6. **Security-заголовки (`next.config.ts → headers()`)** — `X-Content-Type-Options: nosniff`,
+   `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`,
+   `Permissions-Policy` без камеры/микрофона/геолокации; в проде ещё CSP. CSP осознанно
+   с `script-src 'unsafe-inline'`: PPR-шелл пререндерится на билде, а flight-данные Next —
+   инлайн-скрипты с посессионным содержимым; строгий nonce-CSP требует полностью
+   динамического рендера и убил бы статический шелл с мгновенным prefetch. Политика всё
+   равно запрещает framing, плагины, подмену `base`/`form-action` и чужие origin.
+
+Пароли: смена своего — `PUT /api/users/me/password` (текущий доказывается bcrypt-сравнением,
+неверный — полевая ошибка), сброс чужого — админом через `PUT /api/users/[id]/password`.
+Смена пароля не разлогинивает открытые сессии: JWT не хранит пароль, а перепроверка следит
+за `isActive`/`role`. Протухшая сессия на клиенте не превращается в тост: `fetchApi` при 401
+уводит на `/auth/login?from=…` полной перезагрузкой, чтобы кэш React Query умер вместе со
+страницей.
 
 Правила прав: `ADMIN` видит и удаляет всё; `USER` создаёт свои связки и редактирует только
 свои (`canManageBundle`). Регистрация всегда выдаёт роль `USER`.
@@ -464,6 +516,7 @@ up -d --build`.
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `postgres` / `postgres` / `saints_crm` | доступ и имя базы; `DATABASE_URL` собирается из них сам |
 | `RUN_MIGRATIONS` | `1` | `0` — не трогать схему на старте |
 | `SEED_ON_START` | `0` | `1` — залить демо-данные |
+| `SESSION_RECHECK_MS` | `300000` | интервал перепроверки `isActive`/`role` в JWT; для смоука ставят `1000` |
 | `AUTH_URL` | не задана | нужна только если прокси переписывает `Host`; при `trustHost: true` обычный `proxy_pass` её не требует |
 
 Порт PostgreSQL наружу **не публикуется**: на хосте и так обычно стоит свой Postgres на 5432,
@@ -541,6 +594,8 @@ app/
   api/offers|geos|tags/[id]/route.ts PUT/DELETE (частичный PATCH, см. «Справочники»)
   api/users/route.ts                 список аккаунтов — только админ
   api/users/[id]/route.ts            PUT/DELETE с защитой от само-блокировки
+  api/users/[id]/password/route.ts   сброс пароля админом
+  api/users/me/password/route.ts     смена своего пароля (лимит на аккаунт)
   api/settings/route.ts              GET для всех, PUT — админ (+ пересчёт алертов)
   auth/login, auth/register         страницы входа и регистрации (без оболочки)
   (dashboard)/
@@ -556,7 +611,7 @@ app/
 components/
   ui/                               примитивы shadcn/ui
   auth/                             LoginForm, RegisterForm, AuthShell, SignOutButton, DemoAccounts
-  layout/                           Sidebar, Header, NavList, MobileMenu (Sheet), MobileNav, UserMenu, BrandMark, ThemeToggle, NotificationsBell, nav-items
+  layout/                           Sidebar, Header, NavList, MobileMenu (Sheet), MobileNav, UserMenu (+ChangePasswordDialog), BrandMark, ThemeToggle, NotificationsBell, nav-items
   dashboard/                        StatsCard, ProfitChart, StatusPieChart, TopBundlesWidget
   bundles/                          BundlesView, BundleTable (+карточки, пагинация, скелетон), BundleFilters, BulkActionsBar, BundleStatusBadge, BundleForm, BundleDialog
                                     + этап 5: BundleDetailView, BundleActivity, BundleActions, CommentComposer
@@ -579,7 +634,8 @@ lib/
   dashboard.ts                      агрегаты главной (groupBy по статусам/дням/неделе)
   db.ts                             PrismaClient через pg-адаптер
   http.ts                           ApiError, toResponse, errorResponse, CSV-хелперы
-  api-client.ts                     типизированный fetch для клиентских хуков
+  rate-limit.ts                     in-memory окна на auth-поверхность + clientIp
+  api-client.ts                     типизированный fetch для клиентских хуков (401 → форма входа)
   validations.ts                    Zod-схемы всех форм, фильтров, bulk-операций, импорта и журнала
   theme.ts / theme-storage.ts       клиентский store темы + скрипт до первой отрисовки
   chart-theme.ts                    палитры графиков по темам (JS-значения, не CSS-переменные)
@@ -599,8 +655,10 @@ types/index.ts                      DTO списка, карточки с лен
 prisma/
   schema.prisma, seed.ts, migrations/
 proxy.ts                            оптимистичный редирект анонимов (presence-only)
-scripts/smoke.mjs                   164 проверки против запущенного сервера
-types/next-auth.d.ts                расширение типов сессии
+scripts/smoke.mjs                   179 проверок против запущенного сервера
+tests/                              юнит-тесты Vitest (чистая логика, без БД)
+vitest.config.mts                   алиас @ и include tests/**/*.test.ts
+types/next-auth.d.ts                расширение типов сессии (+checkedAt для перепроверки)
 Dockerfile                          три стадии: deps → builder → runner (node:24-slim)
 docker-compose.yml                  db (postgres:18-alpine) + app, миграции на старте
 docker/entrypoint.sh                проверка env → migrate deploy → (сид) → next start
@@ -617,3 +675,4 @@ docker/entrypoint.sh                проверка env → migrate deploy → 
 - [x] **Этап 5.** Детальная страница: timeline изменений + комментарии
 - [x] **Этап 6.** Аналитика (прибыль по байерам, эффективность офферов, топ за период, воронка статусов) и справочники в настройках: офферы, ГЕО, теги, байеры, порог ROI-алертов
 - [x] **Этап 7.** Импорт CSV с построчной валидацией, уведомления в хедере (колокольчик + ROI-алерты от записи и от порога), audit log для админа, горячие клавиши, Docker-деплой (compose + миграции на старте)
+- [x] **P0 — безопасность.** Перепроверка JWT (отключение/роль долетают до открытой сессии, maxAge 7 дней), rate limiting auth-поверхности, смена и сброс пароля, security-заголовки + CSP, глобальный 401-редирект; юнит-тесты Vitest и смоук 179 проверок

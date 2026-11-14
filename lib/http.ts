@@ -8,6 +8,7 @@ export class ApiError extends Error {
     readonly status: number,
     message: string,
     readonly fields?: Record<string, string>,
+    readonly headers?: Record<string, string>,
   ) {
     super(message);
     this.name = "ApiError";
@@ -27,7 +28,10 @@ export const conflict = (message = "Already exists", fields?: Record<string, str
  */
 export function errorResponse(error: unknown): Response {
   if (error instanceof ApiError) {
-    return Response.json({ error: { message: error.message, fields: error.fields } }, { status: error.status });
+    return Response.json(
+      { error: { message: error.message, fields: error.fields } },
+      { status: error.status, headers: error.headers },
+    );
   }
   if (error instanceof ZodError) {
     return Response.json(
