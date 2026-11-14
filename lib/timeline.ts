@@ -89,7 +89,9 @@ export type DescribedChange = {
 export function describeChange(field: string, oldValue: string | null, newValue: string | null): DescribedChange {
   const descriptor = FIELDS[field];
   const to = descriptor ? descriptor.show(newValue ?? "") : (newValue ?? "—");
-  const from = descriptor && oldValue !== null && oldValue !== "" ? descriptor.show(oldValue) : null;
+  // An unknown key keeps its raw old value too — history must not lose the "from"
+  // side of a change just because nobody wrote a label for the field yet.
+  const from = oldValue !== null && oldValue !== "" ? (descriptor ? descriptor.show(oldValue) : oldValue) : null;
 
   return {
     label: descriptor?.label ?? field,

@@ -80,9 +80,9 @@ USER node
 
 EXPOSE 3000
 
-# The sign-in page is the cheapest route that answers 200 without a session: `/` redirects
-# anonymous traffic, and a redirect would hide a broken page shell behind a green check.
+# /api/health is anonymous and runs SELECT 1, so the check goes red when the database
+# is unreachable — /auth/login is a static page and would stay green over a dead db.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
-  CMD curl -fsS "http://127.0.0.1:${PORT}/auth/login" > /dev/null || exit 1
+  CMD curl -fsS "http://127.0.0.1:${PORT}/api/health" > /dev/null || exit 1
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

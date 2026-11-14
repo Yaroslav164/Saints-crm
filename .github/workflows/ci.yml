@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: saints_crm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d saints_crm"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/saints_crm?schema=public
+      # CI-only value: signs sessions of a throwaway database, never a real deployment.
+      AUTH_SECRET: ci-only-secret-not-for-deployment
+      # The smoke suite polls for session invalidation; the 5-minute production
+      # default would time those checks out.
+      SESSION_RECHECK_MS: "1000"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Apply migrations
+        run: npx prisma migrate deploy
+
+      - name: Seed demo data
+        run: npm run db:seed
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Start server
+        run: npx next start -p 3111 &
+
+      - name: Wait for the server
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:3111/auth/login > /dev/null 2>&1; then
+              echo "server is up"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "server did not start in 60s"
+          exit 1
+
+      - name: Smoke (180 checks)
+        run: npm run smoke
+
+      - name: Dependency audit (report only)
+        if: always()
+        continue-on-error: true
+        run: npm audit --audit-level=high

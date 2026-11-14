@@ -1512,6 +1512,13 @@ async function main() {
   const removedPw = await request(`/api/users/${pwId}`, { method: "DELETE", jar });
   check("the password-test account is removable again", removedPw.status === 200, `status ${removedPw.status}`);
 
+  const health = await request("/api/health");
+  check(
+    "the health probe is anonymous and proves the database answers",
+    health.status === 200 && health.json?.data?.status === "ok" && health.json?.data?.db === "up",
+    `status ${health.status}, body ${JSON.stringify(health.json?.data ?? null)}`,
+  );
+
   const loginHeaders = await fetch(`${base}/auth/login`);
   const csp = loginHeaders.headers.get("content-security-policy") ?? "";
   check(

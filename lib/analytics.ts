@@ -130,8 +130,9 @@ async function readBundleWindow(window: Window): Promise<BundleWindowRow[]> {
 /**
  * One sum for a group of bundles. ROI is computed from the group's totals rather than
  * averaged over the members' ROIs: a $10 test and a $10,000 test must not weigh the same.
+ * Exported for unit tests — the rule is pure and worth pinning without a database.
  */
-function sliceOf(rows: BundleWindowRow[]): MetricSlice {
+export function sliceOf(rows: BundleWindowRow[]): MetricSlice {
   const spent = roundTo(rows.reduce((sum, row) => sum + row.spent, 0));
   const revenue = roundTo(rows.reduce((sum, row) => sum + row.revenue, 0));
   const clicks = rows.reduce((sum, row) => sum + row.clicks, 0);
@@ -165,8 +166,9 @@ function groupBy(rows: BundleWindowRow[], keyOf: (row: BundleWindowRow) => strin
  * status is a state, not an event, and the daily rows carry no status. Reading it
  * from the window would silently drop every bundle that stopped spending this month.
  * The first stage is the same set the `counts.active` card reports.
+ * Exported for unit tests alongside sliceOf.
  */
-function buildFunnel(statusGroups: { status: BundleStatus; _count: { _all: number } }[]): FunnelStage[] {
+export function buildFunnel(statusGroups: { status: BundleStatus; _count: { _all: number } }[]): FunnelStage[] {
   const countOf = (...statuses: (BundleStatus | "ALL")[]) =>
     statusGroups
       .filter((group) => statuses.includes("ALL") || statuses.includes(group.status))

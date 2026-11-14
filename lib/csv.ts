@@ -28,7 +28,8 @@ export function parseCsv(text: string): string[][] {
     endField();
     // A blank line is not a record; a line of `,,` is a record of three empty cells and
     // must still reach the validator, which will fail it with a message the user can act on.
-    if (rowStarted && row.some((cell) => cell.trim() !== "")) rows.push(row);
+    // `rowStarted` separates the two: commas set it, an empty line never does.
+    if (rowStarted) rows.push(row);
     row = [];
     rowStarted = false;
   };

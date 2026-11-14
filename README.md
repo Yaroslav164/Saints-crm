@@ -99,7 +99,7 @@ npm run smoke
 ожидания окна; против свежей сборки/контейнера — без оговорок. Лимит входа привязан к email,
 и смоук бьёт по одноразовому адресу, так что демо-аккаунты не блокируются.
 
-179 проверок. Редирект анонима (307) и редирект с исходным путём (`?from=%2Fbundles`), отсутствие
+180 проверок. Редирект анонима (307) и редирект с исходным путём (`?from=%2Fbundles`), отсутствие
 утечки данных при фальшивой cookie и при этом честный редирект в потоке, маппинг
 `/login → /auth/login`, страницы входа и регистрации, создание/дубликат/валидация аккаунта,
 CSRF, credentials-логин, роль и id в сессии, доступность формы входа при наличии cookie,
@@ -155,17 +155,32 @@ CSRF, credentials-логин, роль и id в сессии, доступнос
 Referrer-Policy, CSP с `frame-ancestors 'none'`), 429 с `Retry-After` на перебор пароля по email
 (другие аккаунты не страдают) и лимит регистрации по IP. Аккаунт удаляется в конце блока.
 
-Юнит-тесты (`npm test`, Vitest) покрывают чистую логику без БД: rate limiter (окна, ключи,
-Retry-After) и `clientIp`. Клиентские сценарии P0 (диалоги пароля в обеих темах, 401-редирект
-с `?from`) проверены через CDP headless Edge — смоук ходит в API и рендер не видит.
+Юнит-тесты (`npm test`, Vitest, 51 тест) покрывают чистую логику без БД: rate limiter
+(окна, ключи, Retry-After) и `clientIp`; расчёты CR/ROI/ROAS и UTC-подписи дней; CSV-парсер
+(кавычки, BOM, CRLF, пустые строки, round-trip с `buildCsv`) и разбор сумм; словарь ленты
+(машинные ключи, неизвестные ключи не теряются); Zod-схемы (ловушка `.partial()` с дефолтами,
+правила паролей); ROI группы от сумм и воронка статусов. Клиентские сценарии P0 (диалоги
+пароля в обеих темах, 401-редирект с `?from`) проверены через CDP headless Edge — смоук ходит
+в API и рендер не видит.
+
+## CI
+
+`.github/workflows/ci.yml` на каждый push в `main` и на PR: сервисный `postgres:18-alpine`,
+`npm ci` → `prisma generate` → `migrate deploy` → сид → lint → typecheck → юниты → build →
+`next start` с `SESSION_RECHECK_MS=1000` → смоук. `npm audit --audit-level=high` идёт
+отдельным неблокирующим шагом (отчёт, а не гейт). Смоук в CI всегда против свежего процесса,
+поэтому исчерпанный лимит регистрации ему не мешает.
+
+[![CI](https://github.com/Yaroslav164/Saints-crm/actions/workflows/ci.yml/badge.svg)](https://github.com/Yaroslav164/Saints-crm/actions/workflows/ci.yml)
 
 ## API
 
-Все эндпоинты требуют сессию (кроме `POST /api/auth/register`), отвечают `{ data }` или
-`{ error: { message, fields } }` и проверяют права через `lib/dal.ts`.
+Все эндпоинты требуют сессию (кроме `POST /api/auth/register` и `GET /api/health`), отвечают
+`{ data }` или `{ error: { message, fields } }` и проверяют права через `lib/dal.ts`.
 
 | Метод | Путь | Назначение |
 | ----- | ---- | ---------- |
+| `GET` | `/api/health` | анонимный probe: `SELECT 1`, 200 `ok` / 503 `degraded`; на нём Docker HEALTHCHECK |
 | `POST` | `/api/auth/register` | регистрация (всегда роль `USER`) |
 | `GET/POST` | `/api/auth/[...nextauth]` | NextAuth: csrf, callback, session |
 | `GET` | `/api/bundles` | список: `search`, `status` (csv), `offerId`, `userId`, `mine`, `geoId`, `tagId`, `roiMin`, `roiMax`, `dateFrom`, `dateTo`, `sort`, `order`, `page`, `pageSize`, `archived` |
@@ -546,7 +561,8 @@ server {
 
 Обновление: `git pull && docker compose up -d --build` — миграции применит step 2.
 Бэкап: `docker compose exec db pg_dump -U postgres saints_crm > backup.sql`.
-Диагностика: `docker compose logs -f app` (у сервиса есть healthcheck на `/auth/login`).
+Диагностика: `docker compose logs -f app` (healthcheck бьёт в `/api/health` — он проверяет
+БД, а не статическую страницу, поэтому контейнер краснеет при мёртвой базе).
 
 Проверено на этой машине (Docker Desktop 29.9.2, linux/amd64, 2026-11-09): `docker compose up -d
 --build` собирает образ и поднимает стек — `db` становится `healthy`, entrypoint применяет обе
@@ -574,8 +590,9 @@ server {
 
 ```
 app/
-  api/auth/[...nextauth]/route.ts   NextAuth (GET/POST, connection() первой строкой)
-  api/auth/register/route.ts        регистрация
+  api/health/route.ts               анонимный probe с SELECT 1 (Docker HEALTHCHECK)
+  api/auth/[...nextauth]/route.ts   NextAuth (GET/POST, connection() первой строкой, лимиты на callback)
+  api/auth/register/route.ts        регистрация (лимит по IP)
   api/bundles/route.ts              список с фильтрами/сортировкой/пагинацией
   api/bundles/export/route.ts       CSV тех же фильтров
   api/bundles/import/route.ts       импорт CSV (multipart или { text }), dryRun по умолчанию
@@ -655,9 +672,10 @@ types/index.ts                      DTO списка, карточки с лен
 prisma/
   schema.prisma, seed.ts, migrations/
 proxy.ts                            оптимистичный редирект анонимов (presence-only)
-scripts/smoke.mjs                   179 проверок против запущенного сервера
-tests/                              юнит-тесты Vitest (чистая логика, без БД)
+scripts/smoke.mjs                   180 проверок против запущенного сервера
+tests/                              юнит-тесты Vitest (чистая логика, без БД, 51 тест)
 vitest.config.mts                   алиас @ и include tests/**/*.test.ts
+.github/workflows/ci.yml            CI: postgres-сервис, миграции, сид, lint/typecheck/юниты/build/смоук
 types/next-auth.d.ts                расширение типов сессии (+checkedAt для перепроверки)
 Dockerfile                          три стадии: deps → builder → runner (node:24-slim)
 docker-compose.yml                  db (postgres:18-alpine) + app, миграции на старте
@@ -676,3 +694,4 @@ docker/entrypoint.sh                проверка env → migrate deploy → 
 - [x] **Этап 6.** Аналитика (прибыль по байерам, эффективность офферов, топ за период, воронка статусов) и справочники в настройках: офферы, ГЕО, теги, байеры, порог ROI-алертов
 - [x] **Этап 7.** Импорт CSV с построчной валидацией, уведомления в хедере (колокольчик + ROI-алерты от записи и от порога), audit log для админа, горячие клавиши, Docker-деплой (compose + миграции на старте)
 - [x] **P0 — безопасность.** Перепроверка JWT (отключение/роль долетают до открытой сессии, maxAge 7 дней), rate limiting auth-поверхности, смена и сброс пароля, security-заголовки + CSP, глобальный 401-редирект; юнит-тесты Vitest и смоук 179 проверок
+- [x] **P1 — проверяемость.** 51 юнит-тест чистой логики (Vitest), GitHub Actions CI со смоуком против сервисного Postgres, `/api/health` с проверкой БД (на нём Docker HEALTHCHECK); попутно исправлены два бага, найденных тестами: CSV-парсер терял строки из пустых ячеек, лента теряла старое значение неизвестного ключа
