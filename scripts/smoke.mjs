@@ -1529,6 +1529,77 @@ async function main() {
     `nosniff=${loginHeaders.headers.get("x-content-type-options")}, csp ${csp ? "present" : "missing"}`,
   );
 
+  // 16. P3 features — bundle duplication, audit CSV export, dashboard period.
+  // Everything created here is deleted again; the seeded rows are only read.
+  const buyerSession = await request("/api/auth/session", { jar: buyer });
+  const buyerUserId = buyerSession.json?.user?.id;
+  const teamList = await request("/api/bundles?pageSize=1", { jar });
+  const sourceBundle = teamList.json?.data?.items?.[0];
+  const anonDuplicate = await request(`/api/bundles/${sourceBundle?.id}/duplicate`, { method: "POST" });
+  check("duplicating a bundle requires a session", anonDuplicate.status === 401, `status ${anonDuplicate.status}`);
+
+  const duplicated = await request(`/api/bundles/${sourceBundle?.id}/duplicate`, { method: "POST", jar: buyer });
+  const copy = duplicated.json?.data;
+  check(
+    "a buyer duplicates any bundle onto themselves, metrics reset, status IDEA",
+    duplicated.status === 200 &&
+      copy?.name === `${sourceBundle?.name} (copy)` &&
+      copy?.buyer?.id === buyerUserId &&
+      copy?.status === "IDEA" &&
+      copy?.budgetSpent === 0 &&
+      copy?.revenue === 0 &&
+      copy?.clicks === 0 &&
+      copy?.conversions === 0,
+    `status ${duplicated.status}, copy ${JSON.stringify(copy?.name ?? null)}`,
+  );
+
+  const copyDetail = await request(`/api/bundles/${copy?.id}`, { jar: buyer });
+  check(
+    "the copy keeps the setup (offer, GEOs) and starts its own history",
+    copyDetail.status === 200 &&
+      copyDetail.json?.data?.offer?.id === sourceBundle?.offer?.id &&
+      (copyDetail.json?.data?.activity ?? []).some((entry) => entry.kind === "change" && entry.field === "bundle"),
+    `status ${copyDetail.status}`,
+  );
+
+  const removedCopy = await request("/api/bundles/bulk", { method: "POST", jar, body: { action: "delete", ids: [copy?.id] } });
+  check("the duplicated copy is deleted again", removedCopy.json?.data?.affected === 1, `affected ${removedCopy.json?.data?.affected}`);
+
+  const anonAuditExport = await request("/api/audit/export");
+  const buyerAuditExport = await request("/api/audit/export", { jar: buyer });
+  check(
+    "the audit export is a session-only, admin-only CSV",
+    anonAuditExport.status === 401 && buyerAuditExport.status === 403,
+    `anon ${anonAuditExport.status}, buyer ${buyerAuditExport.status}`,
+  );
+
+  const auditExport = await request("/api/audit/export?kind=comment", { jar });
+  const exportLines = auditExport.text.replace(/^\uFEFF/, "").split("\r\n");
+  check(
+    "the audit export answers CSV with the same filters as the screen",
+    auditExport.status === 200 &&
+      (auditExport.contentType ?? "").includes("text/csv") &&
+      exportLines[0].includes("Actor") &&
+      exportLines.length > 1 &&
+      exportLines.slice(1).every((line) => line.includes(",comment,")),
+    `${exportLines.length - 1} comment rows`,
+  );
+
+  // React splits "last {n} days" into text nodes with <!-- --> markers, so the
+  // window number is matched with the markers tolerated.
+  const weekDashboard = await request("/?days=7", { jar });
+  check(
+    "the dashboard accepts a period preset and says which window it shows",
+    weekDashboard.status === 200 && /last (?:<!-- -->)?7(?:<!-- -->)? days/.test(weekDashboard.text),
+    `status ${weekDashboard.status}`,
+  );
+  const badPeriodDashboard = await request("/?days=999", { jar });
+  check(
+    "an unknown period falls back to the default 30-day window",
+    badPeriodDashboard.status === 200 && /last (?:<!-- -->)?30(?:<!-- -->)? days/.test(badPeriodDashboard.text),
+    `status ${badPeriodDashboard.status}`,
+  );
+
   // 15. Rate limiting on the auth surface. Deliberately the last block: it
   // exhausts the in-memory registration bucket of this server process, so a
   // re-run against the same process needs a restart (or the 10-minute window to

@@ -5,19 +5,27 @@ import { formatCurrency, formatPercent } from "@/lib/utils";
 import { cn } from "@/lib/utils";
 import type { TopBundle } from "@/lib/dashboard";
 
-/** Top-5 bundles by ROI over the last seven days of spend. */
-export function TopBundlesWidget({ bundles, className }: { bundles: TopBundle[]; className?: string }) {
+/** Top-5 bundles by ROI over the dashboard's selected window of spend. */
+export function TopBundlesWidget({
+  bundles,
+  windowDays,
+  className,
+}: {
+  bundles: TopBundle[];
+  windowDays: number;
+  className?: string;
+}) {
   return (
     <Card className={cn("shadow-sm", className)}>
       <CardHeader className="px-4 pt-4 pb-2">
-        <CardTitle className="text-sm">Top 5 by ROI — last 7 days</CardTitle>
+        <CardTitle className="text-sm">Top 5 by ROI — last {windowDays} days</CardTitle>
         <CardDescription className="text-xs">
           Ranked on spend from the daily metrics, not on lifetime totals.
         </CardDescription>
       </CardHeader>
       <CardContent className="px-4 pb-4">
         {bundles.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">No spend recorded in the last week.</p>
+          <p className="py-6 text-center text-sm text-muted-foreground">No spend recorded in this period.</p>
         ) : (
           <ul className="divide-y divide-border">
             {bundles.map((bundle, index) => (

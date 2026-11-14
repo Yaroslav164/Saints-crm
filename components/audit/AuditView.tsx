@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowRightIcon, RotateCcwIcon, SearchIcon } from "lucide-react";
+import { ArrowRightIcon, DownloadIcon, RotateCcwIcon, SearchIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -79,12 +79,20 @@ export function AuditView({ facets }: { facets: AuditFacets }) {
 
   return (
     <div className="space-y-4">
-      <div className="space-y-1">
-        <h1 className="text-xl font-semibold">Audit log</h1>
-        <p className="text-sm text-muted-foreground">
-          Every field change and every comment in the system, newest first. This is the same history the bundle
-          pages show, read from the other end: by who did it, not by which bundle it happened to.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="space-y-1">
+          <h1 className="text-xl font-semibold">Audit log</h1>
+          <p className="text-sm text-muted-foreground">
+            Every field change and every comment in the system, newest first. This is the same history the bundle
+            pages show, read from the other end: by who did it, not by which bundle it happened to.
+          </p>
+        </div>
+        <Button asChild variant="outline" size="sm">
+          <a href={`/api/audit/export${toQuery(state)}`} download>
+            <DownloadIcon />
+            Export CSV
+          </a>
+        </Button>
       </div>
 
       <form

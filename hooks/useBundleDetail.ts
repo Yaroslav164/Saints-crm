@@ -80,6 +80,23 @@ export function useDeleteBundle() {
   });
 }
 
+/** Duplicates the setup into a new bundle owned by the caller and opens it. */
+export function useDuplicateBundle() {
+  const queryClient = useQueryClient();
+  const router = useRouter();
+
+  return useMutation({
+    mutationFn: (id: string) => fetchApi<{ id: string; name: string }>(`/api/bundles/${id}/duplicate`, { method: "POST" }),
+    onSuccess: (result) => {
+      toast.success(`Duplicated as "${result.name}"`);
+      queryClient.invalidateQueries({ queryKey: ["bundles"] });
+      router.push(`/bundles/${result.id}`);
+      router.refresh();
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
+}
+
 /**
  * Posts a comment and re-renders the feed from the server. Optimistically appending
  * it here would put the row at the wrong time and show a different author name than

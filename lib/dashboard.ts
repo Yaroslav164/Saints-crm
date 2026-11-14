@@ -54,8 +54,9 @@ async function loadDashboard(userId: string, windowDays: number): Promise<Dashbo
   cacheTag("dashboard");
   cacheLife("minutes");
 
+  // The top-5 ranks the same window the cards show, so a period pick answers
+  // "what worked lately" consistently across the whole page.
   const fromWindow = utcDayStart(windowDays - 1);
-  const fromWeek = utcDayStart(6);
 
   const [statusGroups, dayGroups, weekByBundle, myTesting] = await Promise.all([
     prisma.bundle.groupBy({
@@ -71,7 +72,7 @@ async function loadDashboard(userId: string, windowDays: number): Promise<Dashbo
     }),
     prisma.bundleMetric.groupBy({
       by: ["bundleId"],
-      where: { date: { gte: fromWeek } },
+      where: { date: { gte: fromWindow } },
       _sum: { revenue: true, spent: true },
     }),
     prisma.bundle.count({ where: { userId, status: "TESTING", isArchived: false } }),

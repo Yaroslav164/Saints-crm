@@ -5,6 +5,7 @@ import {
   ArchiveIcon,
   CheckIcon,
   ChevronDownIcon,
+  CopyIcon,
   Loader2Icon,
   MoreHorizontalIcon,
   PencilIcon,
@@ -30,7 +31,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { BundleDialog } from "@/components/bundles/BundleDialog";
 import { STATUS_META, STATUS_ORDER } from "@/lib/status";
-import { useArchiveBundle, useDeleteBundle, useSetStatus } from "@/hooks/useBundleDetail";
+import { useArchiveBundle, useDeleteBundle, useDuplicateBundle, useSetStatus } from "@/hooks/useBundleDetail";
 import type { BundleDetail, BundleFacets } from "@/types";
 
 /**
@@ -52,12 +53,11 @@ export function BundleActions({
   const setStatus = useSetStatus();
   const archive = useArchiveBundle();
   const remove = useDeleteBundle();
-  const pending = setStatus.isPending || archive.isPending || remove.isPending;
+  const duplicate = useDuplicateBundle();
+  const pending = setStatus.isPending || archive.isPending || remove.isPending || duplicate.isPending;
   const { canManage, canDelete } = bundle.permissions;
   const historyCount = bundle.activity.filter((entry) => entry.kind === "change").length;
   const commentCount = bundle.activity.length - historyCount;
-
-  if (!canManage && !canDelete) return null;
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -95,15 +95,22 @@ export function BundleActions({
         </Button>
       )}
 
-      {(canManage || canDelete) && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button type="button" size="icon-sm" variant="ghost" disabled={pending} aria-label="More actions">
-              <MoreHorizontalIcon />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
-            {canManage && (
+      {/* Duplicate is open to every viewer: the copy is a new row owned by the
+          caller, so it follows the create rule, not the edit rule. */}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" size="icon-sm" variant="ghost" disabled={pending} aria-label="More actions">
+            <MoreHorizontalIcon />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuItem disabled={pending} onSelect={() => duplicate.mutate(bundle.id)}>
+            <CopyIcon />
+            Duplicate
+          </DropdownMenuItem>
+          {canManage && (
+            <>
+              <DropdownMenuSeparator />
               <DropdownMenuItem
                 disabled={pending}
                 onSelect={() => archive.mutate({ id: bundle.id, archived: bundle.isArchived })}
@@ -111,23 +118,23 @@ export function BundleActions({
                 {bundle.isArchived ? <Undo2Icon /> : <ArchiveIcon />}
                 {bundle.isArchived ? "Unarchive" : "Archive"}
               </DropdownMenuItem>
-            )}
-            {canDelete && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  variant="destructive"
-                  disabled={pending}
-                  onSelect={() => setConfirmDelete(true)}
-                >
-                  <Trash2Icon />
-                  Delete permanently
-                </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
+            </>
+          )}
+          {canDelete && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={pending}
+                onSelect={() => setConfirmDelete(true)}
+              >
+                <Trash2Icon />
+                Delete permanently
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       <BundleDialog facets={facets} isAdmin={isAdmin} bundle={bundle} open={editOpen} onOpenChange={setEditOpen} />
 

@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { DashboardPeriodPicker } from "@/components/dashboard/DashboardPeriodPicker";
 import { ProfitChart } from "@/components/dashboard/ProfitChart";
 import { StatsCard } from "@/components/dashboard/StatsCard";
 import { StatusPieChart } from "@/components/dashboard/StatusPieChart";
@@ -16,9 +17,19 @@ import { getDashboardData } from "@/lib/dashboard";
 import { requirePageUser } from "@/lib/dal";
 import { formatCurrency, formatPercent } from "@/lib/utils";
 
-export default async function DashboardPage() {
+const PERIOD_PRESETS = [7, 14, 30, 90];
+
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ days?: string }>;
+}) {
   const user = await requirePageUser();
-  const data = await getDashboardData(user.id);
+  // An unknown or absent period falls back to the default window instead of
+  // erroring: a shared link with a typo still shows the dashboard.
+  const requested = Number((await searchParams).days);
+  const windowDays = PERIOD_PRESETS.includes(requested) ? requested : 30;
+  const data = await getDashboardData(user.id, windowDays);
 
   const profitTone = data.totals.profit > 0 ? "positive" : data.totals.profit < 0 ? "negative" : "neutral";
 
@@ -31,7 +42,8 @@ export default async function DashboardPage() {
             Team numbers for the last {data.windowDays} days, {user.name.toLowerCase()}.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <DashboardPeriodPicker days={data.windowDays} />
           <Button asChild>
             <Link href="/bundles?new=1">
               <PlusIcon />
@@ -102,11 +114,11 @@ export default async function DashboardPage() {
       </section>
 
       <section className="grid gap-4 lg:grid-cols-3">
-        <TopBundlesWidget bundles={data.topBundles} className="lg:col-span-2" />
+        <TopBundlesWidget bundles={data.topBundles} windowDays={data.windowDays} className="lg:col-span-2" />
 
         <Card className="shadow-sm">
           <CardHeader className="px-4 pt-4 pb-0">
-            <CardTitle className="text-sm">Month totals</CardTitle>
+            <CardTitle className="text-sm">Period totals</CardTitle>
             <CardDescription className="text-xs">Team-wide, last {data.windowDays} days.</CardDescription>
           </CardHeader>
           <CardContent className="px-4 pb-4">

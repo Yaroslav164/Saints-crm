@@ -79,7 +79,7 @@ jobs:
           echo "server did not start in 60s"
           exit 1
 
-      - name: Smoke (180 checks)
+      - name: Smoke (188 checks)
         run: npm run smoke
 
       - name: Dependency audit (report only)

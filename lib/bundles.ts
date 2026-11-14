@@ -432,6 +432,47 @@ export async function createBundle(user: CurrentUser, data: BundleForm): Promise
   return toBundleListItem(created);
 }
 
+/**
+ * Copies a bundle's setup into a fresh IDEA-stage row owned by the caller. The
+ * numbers are evidence from the original test, so they start at zero; the offer,
+ * approach, creative, GEOs, tags and planned budget carry over. Goes through
+ * createBundle so ownership rules, the creation event, cache invalidation and
+ * ROI alerts all behave exactly like a hand-made bundle.
+ */
+export async function duplicateBundle(user: CurrentUser, id: string): Promise<BundleListItem> {
+  const source = await prisma.bundle.findUnique({
+    where: { id },
+    select: {
+      name: true,
+      offerId: true,
+      angle: true,
+      creative: true,
+      notes: true,
+      budgetPlanned: true,
+      geos: { select: { id: true } },
+      tags: { select: { id: true } },
+    },
+  });
+  if (!source) throw notFound("Bundle not found");
+
+  return createBundle(user, {
+    // The name column caps at 120 characters; keep the suffix inside the limit.
+    name: `${source.name.slice(0, 113)} (copy)`,
+    offerId: source.offerId,
+    angle: source.angle,
+    creative: source.creative ?? "",
+    status: "IDEA",
+    budgetPlanned: source.budgetPlanned,
+    budgetSpent: 0,
+    revenue: 0,
+    clicks: 0,
+    conversions: 0,
+    notes: source.notes ?? "",
+    geoIds: source.geos.map((geo) => geo.id),
+    tagIds: source.tags.map((tag) => tag.id),
+  });
+}
+
 /** Updates a bundle and writes one BundleChange per modified field. */
 export async function updateBundle(user: CurrentUser, id: string, patch: BundleUpdateForm): Promise<BundleListItem> {
   const before = await prisma.bundle.findUnique({ where: { id }, select: listSelect });
