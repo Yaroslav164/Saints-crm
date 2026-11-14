@@ -173,6 +173,17 @@ Referrer-Policy, CSP с `frame-ancestors 'none'`), 429 с `Retry-After` на п�
 
 [![CI](https://github.com/Yaroslav164/Saints-crm/actions/workflows/ci.yml/badge.svg)](https://github.com/Yaroslav164/Saints-crm/actions/workflows/ci.yml)
 
+### Обновление зависимостей
+
+- `npm audit --audit-level=high` идёт в CI неблокирующим отчётом — уязвимости видны,
+  но не валят сборку демо-проекта.
+- `prisma` закреплена минором `7.10.1`: `npm i prisma` отдаёт CLI 8.x RC при клиенте 7.x,
+  рассинхрон мажоров ломает генерацию. Обновлять клиент и CLI только вместе.
+- `pg` закреплён на 8.x: движок Prisma шлёт запросы вразнолад на одном соединении
+  (DeprecationWarning в логе), и на `pg@9` это сломается — при апгрейде проверять первым.
+- `next-auth` v5 beta: отслеживать stable-релиз; при переходе сверять jwt-колбэк
+  (перепроверка сессии) и типы в `types/next-auth.d.ts`.
+
 ## API
 
 Все эндпоинты требуют сессию (кроме `POST /api/auth/register` и `GET /api/health`), отвечают
@@ -560,9 +571,42 @@ server {
 ```
 
 Обновление: `git pull && docker compose up -d --build` — миграции применит step 2.
-Бэкап: `docker compose exec db pg_dump -U postgres saints_crm > backup.sql`.
 Диагностика: `docker compose logs -f app` (healthcheck бьёт в `/api/health` — он проверяет
 БД, а не статическую страницу, поэтому контейнер краснеет при мёртвой базе).
+
+### Лог запросов
+
+Каждый API-запрос оставляет одну JSON-строку в stdout (`toResponse` в `lib/http.ts` —
+единая точка): `{"ts","msg":"api","method","path","status","ms"}`. `docker logs` собирает
+их без дополнительных настроек; неожиданные ошибки дополнительно пишутся со стеком в `errorResponse`.
+Пароли и тела запросов в лог не попадают.
+
+### Бэкапы
+
+Опциональный сервис `backup` (compose-профиль `backup`) делает `pg_dump -Fc` сразу на
+старте и затем раз в сутки, хранит 7 дней в томе `db-backups`:
+
+```bash
+docker compose --profile backup up -d          # включить ежедневные дампы
+docker compose exec backup ls -lh /backups     # посмотреть дампы
+```
+
+Интервал и ретенция настраиваются `BACKUP_INTERVAL_SECONDS` / `BACKUP_RETENTION_DAYS`.
+Восстановление в отдельную базу (проверять на копии, не на боевой):
+
+```bash
+docker compose exec db createdb -U postgres saints_restore_test
+docker compose exec -T backup sh -c 'cat /backups/<файл>.dump' | docker compose exec -T db pg_restore -U postgres -d saints_restore_test --no-owner
+docker compose exec db psql -U postgres -d saints_restore_test -c 'SELECT count(*) FROM bundles;'
+docker compose exec db dropdb -U postgres saints_restore_test
+```
+
+Пайп `cat … | pg_restore` гоняет бинарный дамп: выполнять в cmd/bash, **не в PowerShell** —
+он перекодирует поток между нативными командами и ломает архив («not a valid tar archive»).
+
+Проверено на этой машине 2026-11-14: сервис поднялся, дамп записался сразу на старте,
+восстановление в `saints_restore_test` вернуло сидовые 20 связок / 4 аккаунта / 401 дневную
+метрику; scratch-база удалена после сверки.
 
 Проверено на этой машине (Docker Desktop 29.9.2, linux/amd64, 2026-11-09): `docker compose up -d
 --build` собирает образ и поднимает стек — `db` становится `healthy`, entrypoint применяет обе
@@ -677,9 +721,10 @@ tests/                              юнит-тесты Vitest (чистая л�
 vitest.config.mts                   алиас @ и include tests/**/*.test.ts
 .github/workflows/ci.yml            CI: postgres-сервис, миграции, сид, lint/typecheck/юниты/build/смоук
 types/next-auth.d.ts                расширение типов сессии (+checkedAt для перепроверки)
-Dockerfile                          три стадии: deps → builder → runner (node:24-slim)
-docker-compose.yml                  db (postgres:18-alpine) + app, миграции на старте
+Dockerfile                          три стадии: deps → builder → runner (node:24-slim), HEALTHCHECK на /api/health
+docker-compose.yml                  db (postgres:18-alpine) + app + опциональный backup (профиль)
 docker/entrypoint.sh                проверка env → migrate deploy → (сид) → next start
+docker/backup.sh                    ежедневный pg_dump -Fc с ретенцией (сервис backup)
 .dockerignore, .gitattributes       контекст сборки и LF для shell-скрипта
 ```
 
@@ -695,3 +740,4 @@ docker/entrypoint.sh                проверка env → migrate deploy → 
 - [x] **Этап 7.** Импорт CSV с построчной валидацией, уведомления в хедере (колокольчик + ROI-алерты от записи и от порога), audit log для админа, горячие клавиши, Docker-деплой (compose + миграции на старте)
 - [x] **P0 — безопасность.** Перепроверка JWT (отключение/роль долетают до открытой сессии, maxAge 7 дней), rate limiting auth-поверхности, смена и сброс пароля, security-заголовки + CSP, глобальный 401-редирект; юнит-тесты Vitest и смоук 179 проверок
 - [x] **P1 — проверяемость.** 51 юнит-тест чистой логики (Vitest), GitHub Actions CI со смоуком против сервисного Postgres, `/api/health` с проверкой БД (на нём Docker HEALTHCHECK); попутно исправлены два бага, найденных тестами: CSV-парсер терял строки из пустых ячеек, лента теряла старое значение неизвестного ключа
+- [x] **P2 — эксплуатация.** Структурированный JSON-лог каждого API-запроса (единая точка `toResponse`), опциональный backup-сервис с ежедневным `pg_dump -Fc` и ретенцией 7 дней (восстановление проверено на копии), регламент обновления зависимостей; Docker-стек пересобран и проверен на `APP_PORT=8090`

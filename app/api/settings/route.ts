@@ -9,13 +9,13 @@ import { fieldErrors, settingsSchema } from "@/lib/validations";
  * Team-wide settings. Anyone may read the ROI alert threshold — it explains why a
  * bundle is flagged — while only an admin moves it.
  */
-export async function GET() {
+export async function GET(request: Request) {
   await connection();
 
   return toResponse(async () => {
     await requireApiUser();
     return readSettings();
-  });
+  }, request);
 }
 
 /**
@@ -39,5 +39,5 @@ export async function PUT(request: Request) {
     const { alerts } = await recomputeRoiAlerts();
 
     return { ...settings, alerts };
-  });
+  }, request);
 }

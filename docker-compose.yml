@@ -46,11 +46,34 @@ services:
       AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET must be set — see the README, step 1}
       RUN_MIGRATIONS: ${RUN_MIGRATIONS:-1}
       SEED_ON_START: ${SEED_ON_START:-0}
+      SESSION_RECHECK_MS: ${SESSION_RECHECK_MS:-300000}
       # Auth.js reads the Host header with trustHost enabled, so this is only needed when a
       # proxy rewrites it. Leave it unset and the app works behind a plain nginx proxy_pass.
       # AUTH_URL: https://crm.example.com
     ports:
       - "${APP_PORT:-3000}:3000"
 
+  # Opt-in daily pg_dump with retention: docker compose --profile backup up -d.
+  # Kept behind a profile so the default stack stays exactly db + app.
+  backup:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    profiles: ["backup"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-saints_crm}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+    volumes:
+      - ./docker/backup.sh:/usr/local/bin/backup.sh:ro
+      - db-backups:/backups
+    entrypoint: ["/bin/sh", "/usr/local/bin/backup.sh"]
+
 volumes:
   db-data:
+  db-backups:

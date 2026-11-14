@@ -17,5 +17,5 @@ export async function GET(request: Request) {
     if (!parsed.success) throw new ApiError(422, "Invalid period", fieldErrors(parsed.error));
 
     return getAnalyticsSummary(parsed.data);
-  });
+  }, request);
 }

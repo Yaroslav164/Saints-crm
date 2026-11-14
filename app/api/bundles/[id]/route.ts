@@ -9,14 +9,14 @@ import { fieldErrors, bundleIdSchema, bundleUpdateSchema } from "@/lib/validatio
  * detail page renders. Readable by any signed-in team member, because the list is
  * team-wide too; what a viewer may *do* travels as `permissions`.
  */
-export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   await connection();
 
   return toResponse(async () => {
     const user = await requireApiUser();
     const { id } = bundleIdSchema.parse(await context.params);
     return getBundleDetail(user, id);
-  });
+  }, request);
 }
 
 /**
@@ -33,16 +33,16 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
     if (!parsed.success) throw new ApiError(422, "Validation failed", fieldErrors(parsed.error));
 
     return updateBundle(user, id, parsed.data);
-  });
+  }, request);
 }
 
 /** Hard delete, admin only. Archiving — the non-destructive option — is `POST /api/bundles/bulk`. */
-export async function DELETE(_request: Request, context: { params: Promise<{ id: string }> }) {
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
   await connection();
 
   return toResponse(async () => {
     const user = await requireApiUser();
     const { id } = bundleIdSchema.parse(await context.params);
     return deleteBundle(user, id);
-  });
+  }, request);
 }

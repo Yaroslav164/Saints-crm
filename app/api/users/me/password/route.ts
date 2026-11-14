@@ -21,5 +21,5 @@ export async function PUT(request: Request) {
     if (!parsed.success) throw new ApiError(422, "Validation failed", fieldErrors(parsed.error));
 
     return changeOwnPassword(current, parsed.data);
-  });
+  }, request);
 }

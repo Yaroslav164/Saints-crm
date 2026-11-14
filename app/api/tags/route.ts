@@ -5,13 +5,13 @@ import { ApiError, readJson, toResponse } from "@/lib/http";
 import { fieldErrors, tagSchema } from "@/lib/validations";
 
 /** Tag dictionary — read by everyone, written by admins. */
-export async function GET() {
+export async function GET(request: Request) {
   await connection();
 
   return toResponse(async () => {
     await requireApiUser();
     return listTags();
-  });
+  }, request);
 }
 
 export async function POST(request: Request) {
@@ -23,5 +23,5 @@ export async function POST(request: Request) {
     if (!parsed.success) throw new ApiError(422, "Validation failed", fieldErrors(parsed.error));
 
     return createTag(parsed.data);
-  });
+  }, request);
 }

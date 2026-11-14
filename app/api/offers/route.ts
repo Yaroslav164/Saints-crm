@@ -9,13 +9,13 @@ import { fieldErrors, offerSchema } from "@/lib/validations";
  * cannot be drawn without it — while writing is an admin action, because a dictionary
  * row is shared by the whole team.
  */
-export async function GET() {
+export async function GET(request: Request) {
   await connection();
 
   return toResponse(async () => {
     await requireApiUser();
     return listOffers();
-  });
+  }, request);
 }
 
 export async function POST(request: Request) {
@@ -27,5 +27,5 @@ export async function POST(request: Request) {
     if (!parsed.success) throw new ApiError(422, "Validation failed", fieldErrors(parsed.error));
 
     return createOffer(parsed.data);
-  });
+  }, request);
 }

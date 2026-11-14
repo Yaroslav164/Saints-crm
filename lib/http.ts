@@ -59,12 +59,36 @@ export function errorResponse(error: unknown): Response {
  * Single exit point for every route handler: wraps the payload in `{ data }`,
  * turns thrown errors into `{ error: { message, fields } }` and keeps Prisma
  * specifics (unique/FK/not-found) out of the client.
+ *
+ * Also the single access-log point: one JSON line per request (method, path,
+ * status, duration) on stdout, which `docker logs` collects. The request is
+ * optional so a caller without one still gets the envelope, just not the line.
  */
-export async function toResponse<T>(action: () => Promise<T>): Promise<Response> {
+export async function toResponse<T>(action: () => Promise<T>, request?: Request): Promise<Response> {
+  const startedAt = Date.now();
+  let status = 200;
   try {
-    return Response.json({ data: await action() });
+    const response = Response.json({ data: await action() });
+    status = response.status;
+    return response;
   } catch (error) {
-    return errorResponse(error);
+    const response = errorResponse(error);
+    status = response.status;
+    return response;
+  } finally {
+    if (request) {
+      const url = new URL(request.url);
+      console.log(
+        JSON.stringify({
+          ts: new Date().toISOString(),
+          msg: "api",
+          method: request.method,
+          path: url.pathname,
+          status,
+          ms: Date.now() - startedAt,
+        }),
+      );
+    }
   }
 }
 

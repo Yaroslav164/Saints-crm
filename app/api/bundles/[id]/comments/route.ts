@@ -19,5 +19,5 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (!parsed.success) throw new ApiError(422, "Validation failed", fieldErrors(parsed.error));
 
     return addBundleComment(user, id, parsed.data.text);
-  });
+  }, request);
 }

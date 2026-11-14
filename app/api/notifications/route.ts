@@ -23,5 +23,5 @@ export async function GET(request: Request) {
     if (!parsed.success) throw new ApiError(422, "Invalid filters", fieldErrors(parsed.error));
 
     return listNotifications(user, parsed.data.unread === true);
-  });
+  }, request);
 }

@@ -18,5 +18,5 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
     if (!parsed.success) throw new ApiError(422, "Validation failed", fieldErrors(parsed.error));
 
     return resetUserPassword(id, parsed.data);
-  });
+  }, request);
 }

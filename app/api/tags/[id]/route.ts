@@ -14,16 +14,16 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
     if (!parsed.success) throw new ApiError(422, "Validation failed", fieldErrors(parsed.error));
 
     return updateTag(id, parsed.data);
-  });
+  }, request);
 }
 
 /** Annotations are dropped from bundles rather than dragging them along. */
-export async function DELETE(_request: Request, context: { params: Promise<{ id: string }> }) {
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
   await connection();
 
   return toResponse(async () => {
     await requireApiAdmin();
     const { id } = idParamSchema.parse(await context.params);
     return deleteTag(id);
-  });
+  }, request);
 }

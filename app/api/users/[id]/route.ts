@@ -18,16 +18,16 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
     if (!parsed.success) throw new ApiError(422, "Validation failed", fieldErrors(parsed.error));
 
     return updateUser(current, id, parsed.data);
-  });
+  }, request);
 }
 
 /** Only possible once the account owns no bundles — see `deleteUser`. */
-export async function DELETE(_request: Request, context: { params: Promise<{ id: string }> }) {
+export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
   await connection();
 
   return toResponse(async () => {
     const current = await requireApiAdmin();
     const { id } = idParamSchema.parse(await context.params);
     return deleteUser(current, id);
-  });
+  }, request);
 }

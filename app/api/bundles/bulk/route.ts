@@ -18,5 +18,5 @@ export async function POST(request: Request) {
     if (!parsed.success) throw new ApiError(422, "Validation failed", fieldErrors(parsed.error));
 
     return applyBulkBundles(user, parsed.data);
-  });
+  }, request);
 }

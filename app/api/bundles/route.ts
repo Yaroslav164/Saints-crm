@@ -13,7 +13,7 @@ export async function GET(request: Request) {
     if (!parsed.success) throw new ApiError(422, "Invalid filters", fieldErrors(parsed.error));
 
     return listBundles(parsed.data, user.id);
-  });
+  }, request);
 }
 
 export async function POST(request: Request) {
@@ -25,5 +25,5 @@ export async function POST(request: Request) {
     if (!parsed.success) throw new ApiError(422, "Validation failed", fieldErrors(parsed.error));
 
     return createBundle(user, parsed.data);
-  });
+  }, request);
 }

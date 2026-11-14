@@ -17,5 +17,5 @@ export async function PATCH(
     if (!parsed.success) throw new ApiError(422, "Validation failed", fieldErrors(parsed.error));
 
     return setBundleStatus(user, id, parsed.data.status);
-  });
+  }, request);
 }
