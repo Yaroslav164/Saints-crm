@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ArchiveIcon,
   CheckIcon,
@@ -49,6 +49,7 @@ export function BundleActions({
 }) {
   const [editOpen, setEditOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const moreActions = useRef<HTMLButtonElement>(null);
   const setStatus = useSetStatus();
   const archive = useArchiveBundle();
   const remove = useDeleteBundle();
@@ -56,6 +57,7 @@ export function BundleActions({
   const { canManage, canDelete } = bundle.permissions;
   const historyCount = bundle.activity.filter((entry) => entry.kind === "change").length;
   const commentCount = bundle.activity.length - historyCount;
+  const canArchive = canManage && !bundle.isArchived;
 
   if (!canManage && !canDelete) return null;
 
@@ -96,13 +98,15 @@ export function BundleActions({
       )}
 
       {(canManage || canDelete) && (
-        <DropdownMenu>
+        <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="icon-sm" variant="ghost" disabled={pending} aria-label="More actions">
+            <Button ref={moreActions} type="button" size="icon-sm" variant="ghost" disabled={pending} aria-label="More actions">
               <MoreHorizontalIcon />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuContent align="end" className="w-48" onCloseAutoFocus={(event) => {
+            if (confirmDelete) event.preventDefault();
+          }}>
             {canManage && (
               <DropdownMenuItem
                 disabled={pending}
@@ -129,31 +133,50 @@ export function BundleActions({
         </DropdownMenu>
       )}
 
-      <BundleDialog facets={facets} isAdmin={isAdmin} bundle={bundle} open={editOpen} onOpenChange={setEditOpen} />
+      <BundleDialog facets={facets} isAdmin={isAdmin} bundle={bundle} daily={bundle.daily} open={editOpen} onOpenChange={setEditOpen} />
 
-      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
-        <DialogContent>
+      <Dialog open={confirmDelete} onOpenChange={(open) => {
+        if (!pending) setConfirmDelete(open);
+      }}>
+        <DialogContent showCloseButton={!pending} onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          requestAnimationFrame(() => moreActions.current?.focus());
+        }}>
           <DialogHeader>
             <DialogTitle>Delete “{bundle.name}”?</DialogTitle>
             <DialogDescription>
-              Its {historyCount} history entries and {commentCount} comments go with it. This cannot be undone —
-              archive instead if the numbers are still worth keeping.
+              Permanent deletion removes {historyCount} history entries, {commentCount} comments and this bundle’s
+              past financial metrics from reports. Archiving preserves its reporting history.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setConfirmDelete(false)}>
+            <Button type="button" variant="ghost" disabled={pending} onClick={() => setConfirmDelete(false)}>
               Cancel
             </Button>
             <Button
               type="button"
               variant="destructive"
+              disabled={pending}
               onClick={() => {
-                setConfirmDelete(false);
-                remove.mutate(bundle.id);
+                remove.mutate(bundle.id, { onSuccess: () => setConfirmDelete(false) });
               }}
             >
-              Delete
+              {remove.isPending ? "Deleting…" : "Delete permanently"}
             </Button>
+            {canArchive && (
+              <Button
+                type="button"
+                disabled={pending}
+                onClick={() => archive.mutate({ id: bundle.id, archived: false }, {
+                  onSuccess: (result) => {
+                    if (result.affected > 0) setConfirmDelete(false);
+                  },
+                })}
+              >
+                <ArchiveIcon />
+                {archive.isPending ? "Archiving…" : "Archive bundle"}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

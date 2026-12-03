@@ -1,6 +1,6 @@
 "use client";
 
-import { BundleForm, type BundleFormValues } from "@/components/bundles/BundleForm";
+import { BundleForm } from "@/components/bundles/BundleForm";
 import {
   Dialog,
   DialogContent,
@@ -8,10 +8,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { bundleSchema } from "@/lib/validations";
 import { useCreateBundle, useUpdateBundle } from "@/hooks/useBundles";
-import type { BundleFacets, BundleListItem } from "@/types";
-import type { BundleUpdateForm } from "@/lib/validations";
+import type { BundleDetail, BundleFacets, BundleListItem } from "@/types";
+import type { BundleForm as BundleValues, BundleUpdateForm } from "@/lib/validations";
 
 /**
  * Create/edit modal. Editing sends only the fields that actually changed, which
@@ -22,12 +21,14 @@ export function BundleDialog({
   facets,
   isAdmin,
   bundle,
+  daily,
   open,
   onOpenChange,
 }: {
   facets: BundleFacets;
   isAdmin: boolean;
   bundle: BundleListItem | null;
+  daily?: BundleDetail["daily"];
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -36,11 +37,9 @@ export function BundleDialog({
   const update = useUpdateBundle(close);
   const pending = create.isPending || update.isPending;
 
-  const submit = (values: BundleFormValues) => {
-    const parsed = bundleSchema.parse(values);
-
+  const submit = async (parsed: BundleValues, totalsOnly: boolean) => {
     if (!bundle) {
-      create.mutate(parsed);
+      await create.mutateAsync(parsed);
       return;
     }
 
@@ -65,12 +64,20 @@ export function BundleDialog({
       return;
     }
 
-    update.mutate({ id: bundle.id, patch });
+    if (!totalsOnly && (
+      patch.budgetSpent !== undefined || patch.revenue !== undefined || patch.clicks !== undefined || patch.conversions !== undefined
+    )) {
+      patch.metricDate = parsed.metricDate;
+    }
+
+    await update.mutateAsync({ id: bundle.id, patch });
   };
 
   return (
-    <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="max-h-[90vh] gap-0 overflow-y-auto sm:max-w-2xl">
+    <Dialog open={open} onOpenChange={(next) => {
+      if (!pending) onOpenChange(next);
+    }}>
+      <DialogContent className="max-h-[90dvh] gap-3 overflow-y-auto sm:max-w-2xl" showCloseButton={!pending}>
         <DialogHeader>
           <DialogTitle>{bundle ? "Edit bundle" : "New bundle"}</DialogTitle>
           <DialogDescription>
@@ -85,6 +92,7 @@ export function BundleDialog({
           facets={facets}
           isAdmin={isAdmin}
           bundle={bundle}
+          daily={daily}
           pending={pending}
           onSubmit={submit}
           onCancel={close}

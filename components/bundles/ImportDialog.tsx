@@ -14,14 +14,12 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import toast from "react-hot-toast";
 import { useImportBundles, useImportPreview } from "@/hooks/useImportBundles";
 import { IMPORT_MAX_BYTES, IMPORT_MAX_LABEL } from "@/lib/validations";
-import { cn } from "@/lib/utils";
-import type { ImportResult, ImportVocabulary } from "@/types";
+import { cn, formatNumber } from "@/lib/utils";
+import type { ImportResult, ImportRowOutcome, ImportVocabulary } from "@/types";
 
-/** How many failing rows the dialog lists before pointing at the file instead. */
-const SHOWN_ERRORS = 25;
+const previewNumber = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 17 });
 
 /**
  * Import modal. A chosen file is validated on the server immediately, as a dry run, and
@@ -44,51 +42,81 @@ export function ImportDialog({
   vocabulary: ImportVocabulary;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<{ name: string; text: string } | null>(null);
+  const previewRequest = useRef(0);
+  const [fileName, setFileName] = useState("");
+  const [fileText, setFileText] = useState<string | null>(null);
   const [preview, setPreview] = useState<ImportResult | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewPending, setPreviewPending] = useState(false);
   const [skipInvalid, setSkipInvalid] = useState(true);
+  const [errorsOnly, setErrorsOnly] = useState(false);
   const [dragging, setDragging] = useState(false);
 
   const read = useImportPreview();
-  const commit = useImportBundles(() => {
-    setFile(null);
-    setPreview(null);
-    onOpenChange(false);
+  const commit = useImportBundles((result) => {
+    if (result.created > 0) {
+      reset();
+      onOpenChange(false);
+    } else {
+      setPreview(result);
+    }
   });
 
-  const reset = () => {
-    setFile(null);
+  function reset() {
+    previewRequest.current += 1;
+    setFileName("");
+    setFileText(null);
     setPreview(null);
+    setPreviewError(null);
+    setPreviewPending(false);
+    setSkipInvalid(true);
+    setErrorsOnly(false);
     setDragging(false);
     if (inputRef.current) inputRef.current.value = "";
-  };
+  }
 
   const close = () => {
+    if (commit.isPending) return;
     onOpenChange(false);
     reset();
   };
 
   const pick = async (next: File | null | undefined) => {
-    if (!next) return;
+    if (!next || commit.isPending) return;
+    const request = ++previewRequest.current;
+    setFileName(next.name);
+    setFileText(null);
+    setPreview(null);
+    setErrorsOnly(false);
+    setPreviewError(null);
     if (next.size > IMPORT_MAX_BYTES) {
-      toast.error(`At most ${IMPORT_MAX_LABEL} per file`);
+      setPreviewPending(false);
+      setPreviewError(`At most ${IMPORT_MAX_LABEL} per file`);
       return;
     }
 
-    const text = await next.text();
-    setFile({ name: next.name, text });
-    setPreview(null);
-
-    // The mutation's onError already raised a toast; catching keeps the rejection from
-    // surfacing as an unhandled promise, since the caller cannot await this.
+    setPreviewPending(true);
     try {
-      setPreview(await read.mutateAsync({ text, skipInvalid }));
-    } catch {
-      /* nothing to add: the preview simply stays empty and the file can be re-picked */
+      const text = await next.text();
+      if (request !== previewRequest.current) return;
+      const result = await read.mutateAsync({ text, skipInvalid });
+      if (request !== previewRequest.current) return;
+      setFileText(text);
+      setPreview(result);
+    } catch (error) {
+      if (request === previewRequest.current) {
+        setPreviewError(error instanceof Error ? error.message : "Could not read the file");
+      }
+    } finally {
+      if (request === previewRequest.current) setPreviewPending(false);
     }
   };
 
   const ready = preview ? preview.rows - preview.invalid : 0;
+  const skipped = preview?.invalid ?? 0;
+  const blocked = skipped > 0 && !skipInvalid;
+  const canImport = fileText !== null && ready > 0 && !blocked && !commit.isPending;
+  const dailyRows = preview?.outcomes.filter((row) => row.writesDailyMetric).length ?? 0;
 
   return (
     <Dialog
@@ -98,12 +126,11 @@ export function ImportDialog({
         else onOpenChange(true);
       }}
     >
-      <DialogContent className="max-h-[90vh] gap-0 overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl" showCloseButton={!commit.isPending}>
         <DialogHeader>
           <DialogTitle>Import bundles from CSV</DialogTitle>
           <DialogDescription>
-            Columns are matched by name, so a file exported from this app can be edited and read back. Derived
-            columns (CR, ROI, Profit) are ignored — they are calculated, not entered.
+            Preview the values and fix any errors before creating bundles.
           </DialogDescription>
         </DialogHeader>
 
@@ -114,13 +141,19 @@ export function ImportDialog({
             accept=".csv,text/csv,text/plain"
             className="sr-only"
             id="bundle-import-file"
-            onChange={(event) => void pick(event.target.files?.[0])}
+            tabIndex={-1}
+            disabled={commit.isPending}
+            onChange={(event) => {
+              const next = event.target.files?.[0];
+              event.target.value = "";
+              void pick(next);
+            }}
           />
 
           <div
             onDragOver={(event) => {
               event.preventDefault();
-              setDragging(true);
+              if (!commit.isPending) setDragging(true);
             }}
             onDragLeave={() => setDragging(false)}
             onDrop={(event) => {
@@ -134,17 +167,19 @@ export function ImportDialog({
             )}
           >
             <UploadIcon className="mx-auto size-5 text-muted-foreground" />
-            <p className="mt-2 text-sm">
-              {file ? file.name : "Drop a CSV here, or"}
-              <Label
-                htmlFor="bundle-import-file"
-                className={cn("cursor-pointer text-sm font-normal", file ? "ml-2 text-primary" : "text-primary")}
-              >
-                {file ? "choose another" : "choose a file"}
-              </Label>
-            </p>
+            <p className="mt-2 break-all text-sm">{fileName || "Drop a CSV here"}</p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              disabled={commit.isPending}
+              onClick={() => inputRef.current?.click()}
+            >
+              {fileName ? "Choose another file" : "Choose file"}
+            </Button>
             <p className="mt-1 text-xs text-muted-foreground">
-              Required: Name, Offer, GEOs, Status. Up to {IMPORT_MAX_LABEL}.
+              Required columns are Name, Offer, Angle, GEOs and Status. Up to {IMPORT_MAX_LABEL}.
             </p>
           </div>
 
@@ -160,22 +195,33 @@ export function ImportDialog({
             . Offers, GEOs and tags must already exist in the dictionaries —{" "}
             {vocabulary.offers.length} offers, {vocabulary.geos.length} GEOs and {vocabulary.tags.length} tags are
             available.
+            Set <span className="font-medium">Metric date</span> (YYYY-MM-DD) to include a row’s totals in daily reports.
+            Leave it empty to save the bundle totals only.
           </p>
 
-          {file && read.isPending && (
-            <div className="space-y-2">
+          {previewError && <p role="alert" className="text-sm text-destructive">{previewError}</p>}
+
+          {previewPending && (
+            <div className="space-y-2" role="status" aria-label="Checking file">
               <Skeleton className="h-5 w-56" />
               <Skeleton className="h-16 w-full rounded-xl" />
             </div>
           )}
 
-          {file && preview && !read.isPending && (
+          {preview && (
             <div className="space-y-4">
               <div className="grid grid-cols-3 gap-2 text-center">
                 <Summary label="Rows" value={preview.rows} />
-                <Summary label="Ready" value={preview.rows - preview.invalid} tone="ok" />
+                <Summary label="Valid" value={ready} tone="ok" />
                 <Summary label="With errors" value={preview.invalid} tone={preview.invalid > 0 ? "bad" : "neutral"} />
               </div>
+
+              {ready > 0 && !blocked && (
+                <p className="text-xs text-muted-foreground" aria-live="polite">
+                  <span className="font-medium text-foreground">{formatNumber(dailyRows)}</span> {dailyRows === 1 ? "row adds" : "rows add"} daily metrics.
+                  {" "}<span className="font-medium text-foreground">{formatNumber(ready - dailyRows)}</span> {ready - dailyRows === 1 ? "row saves" : "rows save"} bundle totals only.
+                </p>
+              )}
 
               {preview.columns.ignored.length > 0 && (
                 <p className="text-xs text-muted-foreground">
@@ -183,55 +229,29 @@ export function ImportDialog({
                 </p>
               )}
 
-              {preview.invalid === 0 ? (
-                <p className="rounded-xl bg-success/10 p-3 text-sm text-success ring-1 ring-success/20">
-                  Every row is valid. Importing creates {preview.rows - preview.invalid} bundle
-                  {preview.rows - preview.invalid === 1 ? "" : "s"}.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  <p className="text-sm font-medium">
-                    {preview.invalid === 1 ? "1 row needs attention" : `${preview.invalid} rows need attention`}
-                  </p>
-                  <ul className="space-y-2">
-                    {preview.outcomes
-                      .filter((outcome) => !outcome.ok)
-                      .slice(0, SHOWN_ERRORS)
-                      .map((outcome) => (
-                        <li key={outcome.line} className="rounded-xl bg-card p-3 text-xs ring-1 ring-foreground/10">
-                          <p className="font-medium text-foreground">
-                            Line {outcome.line}
-                            {outcome.name ? ` — ${outcome.name}` : " — no name"}
-                          </p>
-                          <ul className="mt-1 space-y-0.5 text-muted-foreground">
-                            {Object.entries(outcome.errors).map(([field, message]) => (
-                              <li key={field}>
-                                <span className="text-foreground">{field}</span>: {message}
-                              </li>
-                            ))}
-                          </ul>
-                        </li>
-                      ))}
-                  </ul>
-                  {preview.invalid > SHOWN_ERRORS && (
-                    <p className="text-xs text-muted-foreground">
-                      …and {preview.invalid - SHOWN_ERRORS} more — fix the file and pick it again.
-                    </p>
-                  )}
+              {skipped > 0 && (
+                <div className="flex items-center gap-2">
+                  <Checkbox id="errors-only" checked={errorsOnly} onCheckedChange={(value) => setErrorsOnly(value === true)} />
+                  <Label htmlFor="errors-only" className="text-xs font-normal">Show only rows with errors</Label>
                 </div>
               )}
 
-              <div className="flex items-start gap-2">
-                <Checkbox
-                  id="skip-invalid"
-                  checked={skipInvalid}
-                  onCheckedChange={(value) => setSkipInvalid(value === true)}
-                  disabled={preview.invalid === 0}
-                />
-                <Label htmlFor="skip-invalid" className="text-xs font-normal text-muted-foreground">
-                  Import the valid rows and skip the rest. Turn this off to refuse the whole file if any row fails.
-                </Label>
-              </div>
+              <PreviewTable outcomes={errorsOnly && skipped > 0 ? preview.outcomes.filter((row) => !row.ok) : preview.outcomes} />
+
+              {skipped > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id="skip-invalid"
+                      checked={skipInvalid}
+                      onCheckedChange={(value) => setSkipInvalid(value === true)}
+                      disabled={commit.isPending}
+                    />
+                    <Label htmlFor="skip-invalid" className="text-xs font-normal">Skip rows with errors</Label>
+                  </div>
+                  {blocked && <p role="status" className="text-xs text-muted-foreground">Fix all errors or enable skipping to import.</p>}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -243,17 +263,68 @@ export function ImportDialog({
           <Button
             type="button"
             onClick={() => {
-              if (!file) return;
-              commit.mutate({ text: file.text, dryRun: false, skipInvalid });
+              if (!canImport || fileText === null) return;
+              commit.mutate({ text: fileText, dryRun: false, skipInvalid });
             }}
-            disabled={!file || !preview || ready === 0 || read.isPending || commit.isPending}
+            disabled={!canImport}
           >
             {commit.isPending ? <Loader2Icon className="animate-spin" /> : null}
-            {ready > 0 ? `Import ${ready} row${ready === 1 ? "" : "s"}` : "Import"}
+            {commit.isPending ? "Importing…" : ready > 0 && !blocked
+              ? `Import ${formatNumber(ready)} row${ready === 1 ? "" : "s"}${skipped ? ` · Skip ${formatNumber(skipped)}` : ""}`
+              : "Import"}
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function PreviewTable({ outcomes }: { outcomes: ImportRowOutcome[] }) {
+  return (
+    <div role="region" aria-label="CSV preview" tabIndex={0} className="max-h-60 overflow-auto rounded-lg border">
+      <table className="w-full text-xs">
+        <thead className="sticky top-0 bg-muted text-left text-muted-foreground">
+          <tr>
+            <th scope="col" className="px-2 py-2">Line</th>
+            <th scope="col" className="px-2 py-2">Bundle</th>
+            <th scope="col" className="whitespace-nowrap px-2 py-2">Metric date</th>
+            <th scope="col" className="px-2 py-2 text-right">Spent ($)</th>
+            <th scope="col" className="px-2 py-2 text-right">Revenue ($)</th>
+            <th scope="col" className="px-2 py-2 text-right">Clicks</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y">
+          {outcomes.map((row) => (
+            <tr key={row.line} className={cn("align-top", !row.ok && "bg-destructive/5")}>
+              <th scope="row" className="px-2 py-2 text-left font-normal tabular-nums">{row.line}</th>
+              <td className="min-w-32 px-2 py-2 [overflow-wrap:anywhere]">
+                <span className="font-medium">{row.name || "Unnamed bundle"}</span>
+                {!row.ok && (
+                  <ul className="mt-1 space-y-0.5 text-destructive">
+                    {Object.entries(row.errors).map(([field, message]) => <li key={field}>{field} · {message}</li>)}
+                  </ul>
+                )}
+              </td>
+              <td className="whitespace-nowrap px-2 py-2 tabular-nums">
+                {row.metricDate ? (
+                  <>
+                    <time dateTime={row.metricDate}>{row.metricDate}</time>
+                    {row.ok && !row.writesDailyMetric && <p className="text-muted-foreground">Totals only</p>}
+                  </>
+                ) : row.errors.metricDate ? (
+                  <span className="text-destructive">Invalid date</span>
+                ) : (
+                  <span className="text-muted-foreground">No date</span>
+                )}
+              </td>
+              {[row.metrics.spent, row.metrics.revenue, row.metrics.clicks].map((value, index) => (
+                <td key={index} className="px-2 py-2 text-right tabular-nums">{value === null ? "—" : previewNumber.format(value)}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

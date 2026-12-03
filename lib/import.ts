@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
-import { normaliseHeader, parseAmount, parseCsv, splitMulti } from "@/lib/csv";
+import { initialBundleMetric } from "@/lib/bundle-metrics";
+import { CsvSyntaxError, normaliseHeader, parseAmount, parseCsv, splitMulti } from "@/lib/csv";
 import { ApiError } from "@/lib/http";
 import { syncRoiAlerts } from "@/lib/notifications";
 import { STATUS_META, STATUS_ORDER } from "@/lib/status";
@@ -40,6 +41,7 @@ type ColumnKey =
   | "revenue"
   | "clicks"
   | "conversions"
+  | "metricDate"
   | "tags"
   | "notes"
   | "creative";
@@ -58,6 +60,7 @@ const COLUMNS: Column[] = [
   { key: "revenue", header: "Revenue", aliases: ["revenue", "earnings"], required: false, hint: "300" },
   { key: "clicks", header: "Clicks", aliases: ["clicks"], required: false, hint: "5000" },
   { key: "conversions", header: "Conversions", aliases: ["conversions", "conv", "actions"], required: false, hint: "25" },
+  { key: "metricDate", header: "Metric date", aliases: ["metric date"], required: false, hint: "" },
   { key: "tags", header: "Tags", aliases: ["tags", "tag"], required: false, hint: "hot proven" },
   { key: "notes", header: "Notes", aliases: ["notes", "note"], required: false, hint: "Free text" },
   { key: "creative", header: "Creative", aliases: ["creative", "creative url"], required: false, hint: "https://example.com/creative" },
@@ -153,9 +156,6 @@ function cellOf(row: string[], index: number | undefined): string {
   return (row[index] ?? "").trim();
 }
 
-/** The spreadsheet line a row came from — the header is line 1, so the first record is line 2. */
-const lineOf = (rowNumber: number) => rowNumber + 1;
-
 function resolveRow(row: string[], match: ColumnMatch, dictionaries: Dictionary, user: CurrentUser) {
   const errors: Record<string, string> = {};
   const cell = (key: ColumnKey) => cellOf(row, match.index[key]);
@@ -242,12 +242,18 @@ function resolveRow(row: string[], match: ColumnMatch, dictionaries: Dictionary,
     numbers[key] = parsed;
   }
 
-  const ready = Object.keys(errors).length === 0;
+  const metricDate = bundleSchema.shape.metricDate.safeParse(cell("metricDate") || undefined);
+  if (!metricDate.success) errors.metricDate = metricDate.error.issues[0]?.message ?? "Enter a valid metric date";
 
   return {
-    ready,
+    ready: Object.keys(errors).length === 0,
     errors,
     name: cell("name"),
+    metrics: {
+      spent: numbers.budgetSpent ?? null,
+      revenue: numbers.revenue ?? null,
+      clicks: numbers.clicks ?? null,
+    },
     payload: {
       name: cell("name"),
       offerId: offer?.id ?? "",
@@ -262,6 +268,7 @@ function resolveRow(row: string[], match: ColumnMatch, dictionaries: Dictionary,
       revenue: numbers.revenue ?? 0,
       clicks: numbers.clicks ?? 0,
       conversions: numbers.conversions ?? 0,
+      metricDate: metricDate.data,
       notes: cell("notes") || undefined,
     },
   };
@@ -275,11 +282,17 @@ export type ImportInput = { text: string; dryRun: boolean; skipInvalid: boolean 
  * four of them is fixed in the spreadsheet instead of guessed at.
  */
 export async function importBundles(user: CurrentUser, input: ImportInput): Promise<ImportResult> {
-  const rows = parseCsv(input.text);
+  let rows: ReturnType<typeof parseCsv>;
+  try {
+    rows = parseCsv(input.text);
+  } catch (error) {
+    if (error instanceof CsvSyntaxError) throw new ApiError(422, error.message, { line: String(error.line) });
+    throw error;
+  }
   if (rows.length < 2) throw new ApiError(400, "The file needs a header row and at least one data row");
 
-  const [headers, ...records] = rows;
-  const match = matchColumns(headers);
+  const [header, ...records] = rows;
+  const match = matchColumns(header.cells);
 
   if (match.missing.length > 0) {
     throw new ApiError(422, `Missing required columns: ${match.missing.join(", ")}`, {
@@ -297,9 +310,10 @@ export async function importBundles(user: CurrentUser, input: ImportInput): Prom
   const outcomes: ImportRowOutcome[] = [];
   const valid: BundleForm[] = [];
 
-  records.forEach((record, position) => {
-    const resolved = resolveRow(record, match, dictionaries, user);
+  for (const { line, cells } of records) {
+    const resolved = resolveRow(cells, match, dictionaries, user);
     const errors: Record<string, string> = { ...resolved.errors };
+    let writesDailyMetric = false;
 
     // The bundle schema is the single source of truth for the field rules, so the import
     // does not re-state "at least 3 characters". It runs only once the dictionary lookups
@@ -308,16 +322,22 @@ export async function importBundles(user: CurrentUser, input: ImportInput): Prom
     if (resolved.ready) {
       const parsed = bundleSchema.safeParse(resolved.payload);
       if (!parsed.success) Object.assign(errors, fieldErrors(parsed.error));
-      else valid.push(parsed.data);
+      else {
+        valid.push(parsed.data);
+        writesDailyMetric = Boolean(initialBundleMetric(parsed.data));
+      }
     }
 
     outcomes.push({
-      line: lineOf(position),
+      line,
       name: resolved.name || null,
       ok: Object.keys(errors).length === 0,
+      metrics: resolved.metrics,
+      metricDate: resolved.payload.metricDate ?? null,
+      writesDailyMetric,
       errors,
     });
-  });
+  }
 
   const invalid = outcomes.filter((outcome) => !outcome.ok).length;
   const aborted = !input.skipInvalid && invalid > 0;
@@ -337,12 +357,22 @@ export async function importBundles(user: CurrentUser, input: ImportInput): Prom
 
   const created = await writeRows(user, valid);
 
-  // One invalidation for the whole file, and one alert pass over the new rows: both are
-  // per-batch here, which is exactly why the write loop does not call `createBundle`.
-  revalidateTag("dashboard", { expire: 0 });
-  await syncRoiAlerts(created);
+  // The write is committed. A maintenance failure must not invite the user to import the file again.
+  const warnings: string[] = [];
+  try {
+    revalidateTag("dashboard", { expire: 0 });
+  } catch (error) {
+    console.error("[bundle import] Dashboard refresh failed", error);
+    warnings.push("The dashboard may take longer to refresh.");
+  }
+  try {
+    await syncRoiAlerts(created);
+  } catch (error) {
+    console.error("[bundle import] ROI alert sync failed", error);
+    warnings.push("ROI alerts could not be updated for this import.");
+  }
 
-  return { ...base, created: valid.length, skipped: invalid };
+  return { ...base, created: created.length, skipped: invalid, ...(warnings.length > 0 ? { warnings } : {}) };
 }
 
 /**
@@ -355,6 +385,7 @@ async function writeRows(user: CurrentUser, rows: BundleForm[]): Promise<string[
 
   await prisma.$transaction(async (tx) => {
     for (const payload of rows) {
+      const metric = initialBundleMetric(payload);
       const bundle = await tx.bundle.create({
         data: {
           name: payload.name,
@@ -371,6 +402,7 @@ async function writeRows(user: CurrentUser, rows: BundleForm[]): Promise<string[
           userId: payload.userId ?? user.id,
           geos: { connect: payload.geoIds.map((id) => ({ id })) },
           tags: { connect: payload.tagIds.map((id) => ({ id })) },
+          ...(metric ? { metrics: { create: metric } } : {}),
         },
         select: { id: true },
       });

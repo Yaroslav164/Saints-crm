@@ -72,6 +72,7 @@ export function useDeleteBundle() {
     onSuccess: (result) => {
       toast.success(`Bundle "${result.name}" deleted`);
       queryClient.invalidateQueries({ queryKey: ["bundles"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
       // The page is gone, so this navigates instead of refreshing in place.
       router.push("/bundles");
       router.refresh();

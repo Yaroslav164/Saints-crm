@@ -6,43 +6,70 @@
  *
  * A spreadsheet file is untrusted input of the worst kind (a whole table at once),
  * so the parser has no delimiters to guess, no auto-typing and no line-count policy:
- * it turns text into `string[][]` and every decision about what a cell means is made
+ * it turns text into records and every decision about what a cell means is made
  * by the caller, where it can be validated and reported per row.
  */
 
-/** Quoted field, escape-by-doubling scanner. Keeps `\r\n`, `\n` and bare `\r` as row ends. */
-export function parseCsv(text: string): string[][] {
+type CsvRecord = { line: number; cells: string[] };
+
+export class CsvSyntaxError extends Error {
+  readonly line: number;
+
+  constructor(line: number, problem: string) {
+    super(`Line ${line} ${problem}`);
+    this.name = "CsvSyntaxError";
+    this.line = line;
+  }
+}
+
+/** Reads quoted fields and tracks physical lines, including inside multiline values. */
+export function parseCsv(text: string): CsvRecord[] {
   const source = text.replace(/^\uFEFF/, "");
-  const rows: string[][] = [];
-  let row: string[] = [];
+  const rows: CsvRecord[] = [];
+  let cells: string[] = [];
   let field = "";
-  let inQuotes = false;
-  let rowStarted = false;
+  let state: "plain" | "quoted" | "closed" = "plain";
+  let line = 1;
+  let rowLine = 1;
+  let quoteLine = 1;
 
   const endField = () => {
-    row.push(field);
+    cells.push(field);
     field = "";
+    state = "plain";
   };
 
   const endRow = () => {
+    const hasRecord = cells.length > 0 || state === "closed" || field.trim() !== "";
     endField();
-    // A blank line is not a record; a line of `,,` is a record of three empty cells and
-    // must still reach the validator, which will fail it with a message the user can act on.
-    if (rowStarted && row.some((cell) => cell.trim() !== "")) rows.push(row);
-    row = [];
-    rowStarted = false;
+    if (hasRecord) rows.push({ line: rowLine, cells });
+    cells = [];
   };
 
   for (let index = 0; index < source.length; index += 1) {
     const char = source[index];
 
-    if (inQuotes) {
+    if (char === "\r" || char === "\n") {
+      const newline = char === "\r" && source[index + 1] === "\n" ? "\r\n" : char;
+      index += newline.length - 1;
+      if (state === "quoted") {
+        field += newline;
+        line += 1;
+      } else {
+        endRow();
+        line += 1;
+        rowLine = line;
+      }
+      continue;
+    }
+
+    if (state === "quoted") {
       if (char === '"') {
         if (source[index + 1] === '"') {
           field += '"';
           index += 1;
         } else {
-          inQuotes = false;
+          state = "closed";
         }
       } else {
         field += char;
@@ -50,36 +77,24 @@ export function parseCsv(text: string): string[][] {
       continue;
     }
 
-    // A quote only opens a quoted field at the start of one; mid-field it is data.
-    if (char === '"' && field === "") {
-      inQuotes = true;
-      rowStarted = true;
-      continue;
-    }
-
     if (char === ",") {
       endField();
-      rowStarted = true;
       continue;
     }
 
-    if (char === "\r") {
-      if (source[index + 1] === "\n") index += 1;
-      endRow();
-      continue;
-    }
+    if (state === "closed") throw new CsvSyntaxError(line, "has text after a closing quote");
 
-    if (char === "\n") {
-      endRow();
-      continue;
+    if (char === '"') {
+      if (field !== "") throw new CsvSyntaxError(line, "has an unexpected quote in an unquoted field");
+      state = "quoted";
+      quoteLine = line;
+    } else {
+      field += char;
     }
-
-    field += char;
-    rowStarted = true;
   }
 
-  if (rowStarted || field !== "" || row.length > 0) endRow();
-
+  if (state === "quoted") throw new CsvSyntaxError(quoteLine, "has an unclosed quoted field");
+  endRow();
   return rows;
 }
 
@@ -102,25 +117,25 @@ export function splitMulti(value: string): string[] {
     .filter(Boolean);
 }
 
-/**
- * Money and counters as a spreadsheet writes them: `$1,200`, `1 200`, `1200.5`, and the
- * European `1.200,50`. Returns `null` when there is nothing to read, which the caller
- * treats as "leave the default" — an unparseable cell must never become a silent zero.
- */
+/** Parses the entire numeric cell. A single dot is decimal so exports keep their precision. */
 export function parseAmount(value: string): number | null {
-  const text = value.replace(/[^\d.,-]/g, "");
-  if (!/\d/.test(text)) return null;
+  const text = value.trim().replace(/[\u00a0\u202f]/g, " ").replace(/^([+-]?)\$ */, "$1");
+  let normalized: string;
 
-  // The last separator decides: a one- or two-digit tail is cents, a three-digit tail (or
-  // several separators before the last one) is a thousands group. Both `1,200` and `1.200`
-  // therefore read as twelve hundred — the app's own export writes bare numbers, so this
-  // rule only ever fires on files typed or re-saved by hand.
-  const last = Math.max(text.lastIndexOf(","), text.lastIndexOf("."));
-  const tail = last === -1 ? "" : text.slice(last + 1);
-  const isDecimal = tail.length > 0 && tail.length <= 2;
+  if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) {
+    normalized = text;
+  } else if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(text)) {
+    normalized = text.replaceAll(",", "");
+  } else if (/^[+-]?\d{1,3}(?:\.\d{3})+(?:,\d+)?$/.test(text)) {
+    normalized = text.replaceAll(".", "").replace(",", ".");
+  } else if (/^[+-]?\d{1,3}(?: \d{3})+(?:[.,]\d+)?$/.test(text)) {
+    normalized = text.replaceAll(" ", "").replace(",", ".");
+  } else if (/^[+-]?\d+,\d+$/.test(text)) {
+    normalized = text.replace(",", ".");
+  } else {
+    return null;
+  }
 
-  const digits = isDecimal ? `${text.slice(0, last).replace(/[.,]/g, "")}.${tail}` : text.replace(/[.,]/g, "");
-  const number = Number.parseFloat(digits);
-
+  const number = Number(normalized);
   return Number.isFinite(number) ? number : null;
 }

@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { DownloadIcon, PlusIcon, UploadIcon } from "lucide-react";
+import { ChevronDownIcon, DownloadIcon, PlusIcon, UploadIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { BulkActionsBar } from "@/components/bundles/BulkActionsBar";
 import { BundleDialog } from "@/components/bundles/BundleDialog";
 import { BundleFilters } from "@/components/bundles/BundleFilters";
@@ -89,7 +90,8 @@ export function BundlesView({
   };
 
   const reset = () => {
-    update({});
+    const { sort, order, pageSize } = state;
+    update(Object.fromEntries(Object.entries({ sort, order, pageSize }).filter(([, value]) => value)));
     setFormKey((value) => value + 1);
   };
 
@@ -108,7 +110,9 @@ export function BundlesView({
         <div className="space-y-1">
           <h1 className="text-xl font-semibold">Bundles</h1>
           <p className="text-sm text-muted-foreground">
-            {data ? `${data.total} bundle${data.total === 1 ? "" : "s"} match the current filters.` : "Loading bundles…"}
+            {query.isPlaceholderData
+              ? "Updating results…"
+              : data ? `${data.total} bundle${data.total === 1 ? "" : "s"}` : query.isPending ? "Loading bundles…" : null}
             <span className="ml-2 hidden text-xs lg:inline">
               <kbd className="rounded border border-border bg-muted px-1 font-sans text-[0.65rem]">N</kbd> new ·{" "}
               <kbd className="rounded border border-border bg-muted px-1 font-sans text-[0.65rem]">/</kbd> search
@@ -116,17 +120,29 @@ export function BundlesView({
           </p>
         </div>
         <div className="flex gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={() => setImportOpen(true)}>
-            <UploadIcon />
-            Import CSV
-          </Button>
-          <Button asChild variant="outline" size="sm">
-            <a href={`/api/bundles/export${toQuery(state)}`} download>
-              <DownloadIcon />
-              Export CSV
-            </a>
-          </Button>
-          <Button type="button" size="sm" onClick={() => setDialog({ open: true, bundle: null })}>
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" size="lg" variant="outline">
+                CSV
+                <ChevronDownIcon />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" onCloseAutoFocus={(event) => {
+              if (importOpen) event.preventDefault();
+            }}>
+              <DropdownMenuItem onSelect={() => setImportOpen(true)}>
+                <UploadIcon />
+                Import CSV
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <a href={`/api/bundles/export${toQuery(state)}`} download>
+                  <DownloadIcon />
+                  Export CSV
+                </a>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button type="button" size="lg" onClick={() => setDialog({ open: true, bundle: null })}>
             <PlusIcon />
             New bundle
           </Button>
@@ -137,11 +153,12 @@ export function BundlesView({
 
       <BulkActionsBar selectedIds={selected} isAdmin={isAdmin} onClear={() => setSelected([])} />
 
-      {query.isPending ? (
+      {query.isPending || query.isPlaceholderData ? (
         <TableSkeleton />
       ) : query.isError ? (
-        <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
-          Could not load bundles: {query.error.message}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive" role="alert">
+          <p>Could not load bundles. {query.error.message}</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => void query.refetch()}>Retry</Button>
         </div>
       ) : rows.length === 0 ? (
         <EmptyState />
@@ -173,7 +190,7 @@ export function BundlesView({
         </>
       )}
 
-      {query.isFetching && !query.isPending && (
+      {query.isFetching && !query.isPending && !query.isPlaceholderData && (
         <p className="text-xs text-muted-foreground">Refreshing…</p>
       )}
 

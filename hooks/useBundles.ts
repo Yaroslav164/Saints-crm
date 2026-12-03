@@ -77,11 +77,11 @@ export function useCreateBundle(onDone?: (item: BundleListItem) => void) {
     onSuccess: (item) => {
       toast.success(`Bundle "${item.name}" created`);
       queryClient.invalidateQueries({ queryKey: ["bundles"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
       // The dashboard aggregates are server-rendered and cached per tag.
       router.refresh();
       onDone?.(item);
     },
-    onError: (error: Error) => toast.error(error.message),
   });
 }
 
@@ -102,16 +102,16 @@ export function useUpdateBundle(onDone?: () => void) {
       );
       return { previous };
     },
-    onError: (error: Error, _variables, context) => {
+    onError: (_error, _variables, context) => {
       // Roll the optimistic rows back; the server did not accept the change.
       for (const [key, data] of context?.previous ?? []) {
         if (data) queryClient.setQueryData(key, data);
       }
-      toast.error(error.message);
     },
     onSuccess: (item) => {
       toast.success(`Bundle "${item.name}" updated`);
       queryClient.invalidateQueries({ queryKey: ["bundles"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
       router.refresh();
       onDone?.();
     },
@@ -130,6 +130,7 @@ export function useBulkBundles(onDone?: () => void) {
       const skipped = result.skipped > 0 ? ` · ${result.skipped} skipped (not yours)` : "";
       toast.success(`${result.affected} bundle${result.affected === 1 ? "" : "s"} ${verb}${skipped}`);
       queryClient.invalidateQueries({ queryKey: ["bundles"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
       // The dashboard aggregates are server-rendered, so they need a re-fetch too.
       router.refresh();
       onDone?.();

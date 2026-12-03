@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArchiveIcon, Loader2Icon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,6 +31,7 @@ export function BulkActionsBar({
   onClear: () => void;
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const deleteButton = useRef<HTMLButtonElement>(null);
   const bulk = useBulkBundles(onClear);
   const pending = bulk.isPending;
 
@@ -72,7 +73,7 @@ export function BulkActionsBar({
         Unarchive
       </Button>
       {isAdmin && (
-        <Button type="button" size="sm" variant="destructive" disabled={pending} onClick={() => setConfirmDelete(true)}>
+        <Button ref={deleteButton} type="button" size="sm" variant="destructive" disabled={pending} onClick={() => setConfirmDelete(true)}>
           <Trash2Icon />
           Delete
         </Button>
@@ -83,28 +84,39 @@ export function BulkActionsBar({
       </Button>
       {pending && <Loader2Icon className="size-4 animate-spin text-muted-foreground" />}
 
-      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
-        <DialogContent>
+      <Dialog open={confirmDelete} onOpenChange={(open) => {
+        if (!pending) setConfirmDelete(open);
+      }}>
+        <DialogContent showCloseButton={!pending} onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          requestAnimationFrame(() => deleteButton.current?.focus());
+        }}>
           <DialogHeader>
             <DialogTitle>Delete {selectedIds.length} bundle{selectedIds.length === 1 ? "" : "s"}?</DialogTitle>
             <DialogDescription>
-              Their change history and comments are removed with them. This cannot be undone — archive instead if you
-              only want them out of the working list.
+              Permanent deletion removes their change history, comments and past financial metrics from reports.
+              Archiving preserves their reporting history.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setConfirmDelete(false)}>
+            <Button type="button" variant="ghost" disabled={pending} onClick={() => setConfirmDelete(false)}>
               Cancel
             </Button>
             <Button
               type="button"
               variant="destructive"
-              onClick={() => {
-                setConfirmDelete(false);
-                run({ action: "delete", ids: selectedIds });
-              }}
+              disabled={pending}
+              onClick={() => bulk.mutate({ action: "delete", ids: selectedIds }, { onSuccess: () => setConfirmDelete(false) })}
             >
-              Delete
+              {pending && bulk.variables?.action === "delete" ? "Deleting…" : "Delete permanently"}
+            </Button>
+            <Button
+              type="button"
+              disabled={pending}
+              onClick={() => bulk.mutate({ action: "archive", ids: selectedIds }, { onSuccess: () => setConfirmDelete(false) })}
+            >
+              <ArchiveIcon />
+              {pending && bulk.variables?.action === "archive" ? "Archiving…" : "Archive selected"}
             </Button>
           </DialogFooter>
         </DialogContent>

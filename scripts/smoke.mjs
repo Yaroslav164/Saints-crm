@@ -200,10 +200,10 @@ async function main() {
   for (const [path, needles] of [
     // The list screen is real since stage 3: its server shell carries the filter
     // bar and the loading state, while the rows arrive over the API.
-    ["/bundles", ["Bundles", "Export CSV", "Import CSV", "New bundle", "Loading bundles", "Search by name"]],
+    ["/bundles", ["Bundles", "CSV", "New bundle", "Loading bundles", "Search by name", "More filters"]],
     // Stage 6 replaced both placeholders with screens that read their own queries, so what
     // proves the shell arrived is the period control and the tab strip, not a number.
-    ["/analytics", ["Analytics", "Profit by buyer", "Offer performance", "From idea to scale", "Top bundles for the period", "30 days"]],
+    ["/analytics", ["Analytics", "Profit by buyer", "Offer performance", "Current bundle statuses", "Top bundles for the period", "30 days"]],
     ["/settings", ["Settings", "Offers", "GEOs", "Tags", "Buyers", "Alerts", "New offer"]],
   ]) {
     const page = await request(path, { jar });
@@ -408,6 +408,8 @@ async function main() {
   // 10. Create and edit API (stage 4). The bundle created here is deleted again at
   // the end of the block, so a smoke run leaves the seeded dataset as it was.
   const sample = all?.items?.[0];
+  const firstMetricDay = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  const secondMetricDay = new Date().toISOString().slice(0, 10);
   const newBundle = {
     name: `Smoke bundle ${Date.now()}`,
     offerId: sample?.offer.id,
@@ -420,6 +422,7 @@ async function main() {
     revenue: 300,
     clicks: 5000,
     conversions: 25,
+    metricDate: firstMetricDay,
     notes: "",
     tagIds: [],
   };
@@ -438,6 +441,17 @@ async function main() {
     `status ${bundleCreate.status}, roi ${bundleDraft?.roi}, cr ${bundleDraft?.cr}`,
   );
 
+  const createdDay = bundleDraft?.createdAt?.slice(0, 10);
+  const sameDayQuery = `search=${encodeURIComponent(newBundle.name)}&dateFrom=${createdDay}&dateTo=${createdDay}`;
+  const sameDayBundles = await request(`/api/bundles?${sameDayQuery}`, { jar });
+  const sameDayAudit = await request(`/api/audit?${sameDayQuery}`, { jar });
+  check(
+    "date-only upper bounds include the selected day in bundles and audit",
+    sameDayBundles.json?.data?.items?.some((item) => item.id === bundleDraft?.id) &&
+      sameDayAudit.json?.data?.items?.some((entry) => entry.bundle.id === bundleDraft?.id),
+    `list ${sameDayBundles.status}, audit ${sameDayAudit.status}, day ${createdDay}`,
+  );
+
   const badCreate = await request("/api/bundles", {
     method: "POST",
     jar: buyer,
@@ -449,11 +463,26 @@ async function main() {
     `status ${badCreate.status}`,
   );
 
-  const updated = await request(`/api/bundles/${bundleDraft?.id}`, {
+  const counterOverflow = await request("/api/bundles", {
+    method: "POST",
+    jar: buyer,
+    body: { ...newBundle, clicks: 2_147_483_648 },
+  });
+  check(
+    "an out-of-range counter is rejected before the database write",
+    counterOverflow.status === 422 && Boolean(counterOverflow.json?.error?.fields?.clicks),
+    `status ${counterOverflow.status}`,
+  );
+
+  const datedUpdate = {
     method: "PUT",
     jar: buyer,
-    body: { budgetSpent: 500, revenue: 800 },
-  });
+    body: { budgetSpent: 500, revenue: 800, metricDate: secondMetricDay },
+  };
+  const [updated, repeatedUpdate] = await Promise.all([
+    request(`/api/bundles/${bundleDraft?.id}`, datedUpdate),
+    request(`/api/bundles/${bundleDraft?.id}`, datedUpdate),
+  ]);
   check(
     "a partial update recomputes metrics and leaves the rest intact",
     updated.status === 200 &&
@@ -464,6 +493,21 @@ async function main() {
       updated.json?.data?.status === "TESTING",
     `status ${updated.status}, roi ${updated.json?.data?.roi}, clicks ${updated.json?.data?.clicks}, status ${updated.json?.data?.status}`,
   );
+
+  const bundlePath = `/api/bundles/${bundleDraft?.id}`;
+  const counterEdits = await Promise.all([
+    request(bundlePath, { method: "PUT", jar: buyer, body: { clicks: 30 } }),
+    request(bundlePath, { method: "PUT", jar: buyer, body: { conversions: 50 } }),
+  ]);
+  const counterState = (await request(bundlePath, { jar: buyer })).json?.data;
+  check(
+    "concurrent partial edits cannot leave more conversions than clicks",
+    counterEdits.filter((response) => response.status === 200).length === 1 &&
+      counterEdits.some((response) => response.status === 422 && response.json?.error?.fields?.conversions) &&
+      counterState?.conversions <= counterState?.clicks,
+    `${counterEdits.map((response) => response.status).join("/")}, ${counterState?.conversions}/${counterState?.clicks}`,
+  );
+  await request(bundlePath, { method: "PUT", jar: buyer, body: { clicks: 5000, conversions: 25 } });
 
   const emptyPatch = await request(`/api/bundles/${bundleDraft?.id}`, { method: "PUT", jar: buyer, body: {} });
   check("an empty patch is rejected", emptyPatch.status === 422, `status ${emptyPatch.status}`);
@@ -497,6 +541,40 @@ async function main() {
   check("GET /api/bundles/[id] requires a session", anonDetail.status === 401, `status ${anonDetail.status}`);
 
   const detail = await request(`/api/bundles/${detailId}`, { jar });
+  const daily = detail.json?.data?.daily ?? [];
+  check(
+    "dated bundle writes keep initial totals and count concurrent updates once",
+    repeatedUpdate.status === 200 && daily.length === 2 &&
+      daily[0].day === firstMetricDay && daily[0].spent === 200 && daily[0].revenue === 300 &&
+      daily[1].day === secondMetricDay && daily[1].spent === 300 && daily[1].revenue === 500,
+    JSON.stringify(daily),
+  );
+  const sameDayCorrection = await request(bundlePath, {
+    method: "PUT", jar, body: { budgetSpent: 450, metricDate: secondMetricDay },
+  });
+  const correctedMetrics = (await request(bundlePath, { jar })).json?.data;
+  check(
+    "a correction on the original date reduces the existing daily amount",
+    sameDayCorrection.status === 200 && correctedMetrics?.budgetSpent === 450 &&
+      correctedMetrics?.daily.find((entry) => entry.day === secondMetricDay)?.spent === 250,
+    `status ${sameDayCorrection.status}, spend ${correctedMetrics?.budgetSpent}`,
+  );
+  const emptyMetricDay = new Date(Date.parse(firstMetricDay) - 86_400_000).toISOString().slice(0, 10);
+  const invalidCorrection = await request(bundlePath, {
+    method: "PUT", jar, body: { budgetSpent: 400, metricDate: emptyMetricDay },
+  });
+  const unchangedMetrics = (await request(bundlePath, { jar })).json?.data;
+  check(
+    "a negative correction on an empty day leaves totals and daily rows intact",
+    invalidCorrection.status === 422 && Boolean(invalidCorrection.json?.error?.fields?.metricDate) &&
+      unchangedMetrics?.budgetSpent === 450 &&
+      unchangedMetrics?.daily.length === correctedMetrics?.daily.length &&
+      !unchangedMetrics?.daily.some((entry) => entry.day === emptyMetricDay),
+    `status ${invalidCorrection.status}, spend ${unchangedMetrics?.budgetSpent}`,
+  );
+  await request(bundlePath, {
+    method: "PUT", jar, body: { budgetSpent: 500, metricDate: secondMetricDay },
+  });
   const feed = detail.json?.data;
   check(
     "GET /api/bundles/[id] returns the row with its logged history",
@@ -875,6 +953,8 @@ async function main() {
   const foreignDelete = await request(`/api/bundles/${detailId}`, { method: "DELETE", jar: buyer });
   check("a buyer cannot delete a bundle through the API", foreignDelete.status === 403, `status ${foreignDelete.status}`);
 
+  const rankingPath = `/api/analytics/top-bundles?from=${firstMetricDay}&to=${secondMetricDay}&limit=50`;
+  const archivedRanking = await request(rankingPath, { jar });
   const removed = await request("/api/bundles/bulk", {
     method: "POST",
     jar,
@@ -885,6 +965,14 @@ async function main() {
     "the smoke bundle is deleted again",
     removed.json?.data?.affected === 1 && goneList.json?.data?.total === 0,
     `affected ${removed.json?.data?.affected}, left ${goneList.json?.data?.total}`,
+  );
+  const afterDeleteRanking = await request(rankingPath, { jar });
+  check(
+    "archive preserves dated metrics in analytics and permanent deletion removes them",
+    archivedRanking.json?.data?.rows?.some((row) => row.id === detailId && row.spent === 500) &&
+      Array.isArray(afterDeleteRanking.json?.data?.rows) &&
+      !afterDeleteRanking.json.data.rows.some((row) => row.id === detailId),
+    `status ${archivedRanking.status}/${afterDeleteRanking.status}`,
   );
 
   // 12. Analytics (stage 6). The screen reads four endpoints over the same window, so the
@@ -998,7 +1086,7 @@ async function main() {
   // the reverse order would be refused by the same rule the stage 6 block asserts). The
   // threshold is put back where the seed left it, so a run cannot leave the team's alert
   // rule set to a smoke value.
-  const header = ["Name", "Offer", "Angle", "GEOs", "Buyer", "Status", "Budget planned", "Spent", "Revenue", "Clicks", "Conversions", "Tags", "Notes", "Creative"];
+  const header = ["Name", "Offer", "Angle", "GEOs", "Buyer", "Status", "Budget planned", "Spent", "Revenue", "Clicks", "Conversions", "Metric date", "Tags", "Notes", "Creative"];
   const cell = (value) => {
     const text = value === undefined || value === null ? "" : String(value);
     return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
@@ -1029,6 +1117,7 @@ async function main() {
   };
 
   const stamp7 = Date.now();
+  const importMetricDate = new Date(stamp7).toISOString().slice(0, 10);
   const goodName = `Smoke import ${stamp7}`;
   const importEmail = `smoke-import-${stamp7}@saints.com`;
   const importAccount = await request("/api/auth/register", {
@@ -1062,7 +1151,7 @@ async function main() {
   const preview = await request("/api/bundles/import", {
     method: "POST",
     jar: importer,
-    body: { text: csvFile([rowFor(goodName)]), dryRun: true },
+    body: { text: csvFile([rowFor(goodName, { Revenue: "1e3" })]), dryRun: true },
   });
   const previewData = preview.json?.data;
   const previewList = await request(`/api/bundles?search=${encodeURIComponent(goodName)}`, { jar });
@@ -1073,8 +1162,61 @@ async function main() {
       previewData?.rows === 1 &&
       previewData?.invalid === 0 &&
       previewData?.created === 0 &&
+      previewData?.outcomes?.[0]?.metrics?.revenue === 1000 &&
       previewList.json?.data?.total === 0,
     `rows ${previewData?.rows}, invalid ${previewData?.invalid}, created ${previewData?.created}, left in the list ${previewList.json?.data?.total}`,
+  );
+
+  const malformedImport = await request("/api/bundles/import", {
+    method: "POST",
+    jar: importer,
+    body: {
+      text: csvFile([
+        rowFor(goodName, { Revenue: "12oops34" }),
+        rowFor(goodName, { "Metric date": "2026-02-30" }),
+        rowFor(goodName, { Clicks: 2_147_483_648 }),
+      ]),
+      dryRun: true,
+    },
+  });
+  const malformedRows = malformedImport.json?.data?.outcomes;
+  check(
+    "the CSV preview flags malformed numbers and dates by row",
+    malformedImport.status === 200 && malformedImport.json?.data?.invalid === 3 &&
+      Boolean(malformedRows?.[0]?.errors?.revenue && malformedRows?.[1]?.errors?.metricDate && malformedRows?.[2]?.errors?.clicks),
+    JSON.stringify(malformedRows),
+  );
+
+  const datedPreviewRows = [
+    rowFor(`${goodName} dated`, { "Metric date": importMetricDate, Notes: 'First line\r\nNext "quoted" line' }),
+    rowFor(`${goodName} undated`),
+    rowFor(`${goodName} zero`, { "Metric date": importMetricDate, Spent: 0, Revenue: 0, Clicks: 0, Conversions: 0 }),
+  ];
+  const datedPreview = await request("/api/bundles/import", {
+    method: "POST",
+    jar: importer,
+    body: { text: `\uFEFF${csvFile(datedPreviewRows)}`, dryRun: true },
+  });
+  const outcomes = datedPreview.json?.data?.outcomes;
+  check(
+    "the CSV preview reports physical lines and which dates produce daily metrics",
+    datedPreview.status === 200 && outcomes?.[0]?.line === 2 && outcomes[0].metricDate === importMetricDate &&
+      outcomes[0].writesDailyMetric === true && outcomes[1]?.line === 4 && outcomes[1].metricDate === null &&
+      outcomes[1].writesDailyMetric === false && outcomes[2]?.metricDate === importMetricDate && outcomes[2].writesDailyMetric === false,
+    JSON.stringify(outcomes),
+  );
+
+  const brokenCsv = await request("/api/bundles/import", {
+    method: "POST",
+    jar: importer,
+    body: { text: `${csvFile(datedPreviewRows)}\r\n\r\n"Unclosed\r\nAnother,row`, dryRun: false, skipInvalid: true },
+  });
+  const brokenCsvList = await request(`/api/bundles?search=${encodeURIComponent(goodName)}`, { jar: importer });
+  check(
+    "an unclosed CSV quote blocks all writes and identifies its physical line",
+    brokenCsv.status === 422 && /Line 7 has an unclosed quoted field/.test(brokenCsv.json?.error?.message ?? "") &&
+      brokenCsvList.json?.data?.total === 0,
+    `${brokenCsv.status}, ${brokenCsv.json?.error?.message}`,
   );
 
   const unknownOffer = await request("/api/bundles/import", {
@@ -1169,7 +1311,7 @@ async function main() {
     method: "POST",
     jar: importer,
     body: {
-      text: csvFile([rowFor(goodName), rowFor(`${goodName} B`, { Spent: 500, Revenue: 700 })]),
+      text: csvFile([rowFor(goodName, { "Metric date": importMetricDate }), rowFor(`${goodName} B`, { Spent: 500, Revenue: 700 })]),
       dryRun: false,
       skipInvalid: true,
     },
@@ -1184,6 +1326,20 @@ async function main() {
       importedList.json?.data?.total === 2 &&
       importedList.json?.data?.items?.every((item) => item.buyer.label === "Smoke Importer"),
     `created ${importedData?.created}, in the list ${importedList.json?.data?.total}`,
+  );
+
+  const datedImportId = importedList.json?.data?.items?.find((item) => item.name === goodName)?.id;
+  const undatedImportId = importedList.json?.data?.items?.find((item) => item.name === `${goodName} B`)?.id;
+  const [datedDetail, undatedDetail] = await Promise.all([
+    request(`/api/bundles/${datedImportId}`, { jar: importer }),
+    request(`/api/bundles/${undatedImportId}`, { jar: importer }),
+  ]);
+  const dailyImport = datedDetail.json?.data?.daily?.[0];
+  check(
+    "the CSV metric date writes daily metrics for the dated row only",
+    datedDetail.status === 200 && dailyImport?.day === importMetricDate && dailyImport?.spent === 500 && dailyImport?.revenue === 100 &&
+      undatedDetail.status === 200 && undatedDetail.json?.data?.daily?.length === 0,
+    JSON.stringify(dailyImport),
   );
 
   // The importer is also an audit writer: `import` is a field key of its own, so the log can

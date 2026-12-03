@@ -33,8 +33,7 @@ function readUrl(params: URLSearchParams): AuditState {
 function readForm(data: FormData): AuditState {
   const patch: AuditState = {};
   for (const key of ["search", "dateFrom", "dateTo"]) {
-    const value = String(data.get(key) ?? "").trim();
-    if (value) patch[key] = value;
+    patch[key] = String(data.get(key) ?? "").trim();
   }
   return patch;
 }
@@ -157,7 +156,7 @@ export function AuditView({ facets }: { facets: AuditFacets }) {
 
           <div className="flex items-end gap-2">
             <DateField id="dateFrom" label="From" name="dateFrom" value={state.dateFrom ?? ""} />
-            <DateField id="dateTo" label="To" name="dateTo" value={state.dateTo ?? ""} />
+            <DateField id="dateTo" label="To (UTC)" name="dateTo" value={state.dateTo ?? ""} />
           </div>
         </div>
       </form>

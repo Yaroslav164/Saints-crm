@@ -27,6 +27,7 @@ export type TopBundle = {
 
 export type DashboardData = {
   windowDays: number;
+  hasDailyMetrics: boolean;
   totals: { revenue: number; spent: number; profit: number; roi: number };
   counts: Record<BundleStatus, number>;
   statusSlices: StatusSlice[];
@@ -56,6 +57,7 @@ async function loadDashboard(userId: string, windowDays: number): Promise<Dashbo
 
   const fromWindow = utcDayStart(windowDays - 1);
   const fromWeek = utcDayStart(6);
+  const throughToday = utcDayStart(0);
 
   const [statusGroups, dayGroups, weekByBundle, myTesting] = await Promise.all([
     prisma.bundle.groupBy({
@@ -65,13 +67,13 @@ async function loadDashboard(userId: string, windowDays: number): Promise<Dashbo
     }),
     prisma.bundleMetric.groupBy({
       by: ["date"],
-      where: { date: { gte: fromWindow } },
+      where: { date: { gte: fromWindow, lte: throughToday } },
       _sum: { revenue: true, spent: true },
       orderBy: { date: "asc" },
     }),
     prisma.bundleMetric.groupBy({
       by: ["bundleId"],
-      where: { date: { gte: fromWeek } },
+      where: { date: { gte: fromWeek, lte: throughToday } },
       _sum: { revenue: true, spent: true },
     }),
     prisma.bundle.count({ where: { userId, status: "TESTING", isArchived: false } }),
@@ -141,6 +143,7 @@ async function loadDashboard(userId: string, windowDays: number): Promise<Dashbo
 
   return {
     windowDays,
+    hasDailyMetrics: dayGroups.length > 0,
     totals: {
       revenue: roundTo(revenue),
       spent: roundTo(spent),

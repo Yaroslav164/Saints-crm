@@ -70,8 +70,8 @@ export default async function DashboardPage() {
         />
         <StatsCard
           title={`Profit / ${data.windowDays}d`}
-          value={formatCurrency(data.totals.profit)}
-          hint={`${formatPercent(data.totals.roi)} on ${formatCurrency(data.totals.spent)} spent`}
+          value={data.hasDailyMetrics ? formatCurrency(data.totals.profit) : "—"}
+          hint={data.hasDailyMetrics ? `${formatPercent(data.totals.roi)} on ${formatCurrency(data.totals.spent)} spent` : "No daily metrics in this period"}
           tone={profitTone}
           icon={<WalletIcon className="size-4" />}
         />
@@ -82,11 +82,13 @@ export default async function DashboardPage() {
           <CardHeader className="px-4 pt-4 pb-0">
             <CardTitle className="text-sm">Profit by day</CardTitle>
             <CardDescription className="text-xs">
-              Sum of every bundle&apos;s daily metrics — negative days mean the team spent more than it earned.
+              Uses only metrics with a recorded date.
             </CardDescription>
           </CardHeader>
           <CardContent className="px-2 pb-3">
-            <ProfitChart data={data.profitByDay} />
+            {data.hasDailyMetrics ? <ProfitChart data={data.profitByDay} /> : (
+              <p className="px-2 py-6 text-sm text-muted-foreground">No daily metrics in this period.</p>
+            )}
           </CardContent>
         </Card>
 
@@ -124,7 +126,9 @@ export default async function DashboardPage() {
               ].map((row) => (
                 <div key={row.label} className="flex items-center justify-between gap-3 py-2">
                   <dt className="text-muted-foreground">{row.label}</dt>
-                  <dd className={`tabular-nums ${row.className ?? ""}`}>{row.value}</dd>
+                  <dd className={`tabular-nums ${row.className ?? ""}`}>
+                    {data.hasDailyMetrics || row.label === "My active tests" ? row.value : "—"}
+                  </dd>
                 </div>
               ))}
             </dl>

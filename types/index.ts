@@ -228,10 +228,13 @@ export type AppSettings = {
  */
 
 export type ImportRowOutcome = {
-  /** Line number in the file, header included — the number a spreadsheet shows. */
+  /** Physical start line in the file, including the header and any blank lines. */
   line: number;
   name: string | null;
   ok: boolean;
+  metrics: { spent: number | null; revenue: number | null; clicks: number | null };
+  metricDate: string | null;
+  writesDailyMetric: boolean;
   /** Field key → message, the same envelope the form errors use. */
   errors: Record<string, string>;
 };
@@ -248,6 +251,7 @@ export type ImportResult = {
   aborted: boolean;
   columns: { matched: string[]; ignored: string[]; missing: string[] };
   outcomes: ImportRowOutcome[];
+  warnings?: string[];
 };
 
 export type NotificationDto = {

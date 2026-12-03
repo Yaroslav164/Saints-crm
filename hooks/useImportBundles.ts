@@ -21,7 +21,6 @@ export function useImportPreview() {
         method: "POST",
         body: JSON.stringify({ ...payload, dryRun: true }),
       }),
-    onError: (error: Error) => toast.error(error.message),
   });
 }
 
@@ -34,10 +33,16 @@ export function useImportBundles(onDone?: (result: ImportResult) => void) {
       fetchApi<ImportResult>("/api/bundles/import", { method: "POST", body: JSON.stringify(payload) }),
     onSuccess: (result) => {
       const skipped = result.skipped > 0 ? ` · ${result.skipped} skipped` : "";
-      if (result.created > 0) toast.success(`${result.created} bundle${result.created === 1 ? "" : "s"} imported${skipped}`);
-      else toast.error(result.aborted ? "Nothing imported — the file has errors" : "Nothing imported");
+      if (result.created > 0) {
+        const summary = `${result.created} bundle${result.created === 1 ? "" : "s"} imported${skipped}`;
+        if (result.warnings?.length) toast(`${summary}. ${result.warnings.join(" ")}`);
+        else toast.success(summary);
+      } else {
+        toast.error(result.aborted ? "Nothing imported — the file has errors" : "Nothing imported");
+      }
 
       queryClient.invalidateQueries({ queryKey: ["bundles"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
       // Imported rows move the dashboard and the filter dictionaries, both server-cached.
       router.refresh();
       onDone?.(result);

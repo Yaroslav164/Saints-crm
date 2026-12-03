@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_BUNDLE_COUNTER } from "@/lib/bundle-metrics";
 import { BundleStatus } from "@/lib/generated/prisma/enums";
 
 export const bundleStatusValues = Object.values(BundleStatus) as [
@@ -28,7 +29,11 @@ export const registerSchema = credentialsSchema.extend({
 export type RegisterForm = z.infer<typeof registerSchema>;
 
 const money = z.coerce.number().min(0, "Cannot be negative").max(100_000_000, "Too large");
-const counter = z.coerce.number().int("Whole numbers only").min(0).max(10_000_000_000);
+const counter = z.coerce.number().int("Whole numbers only").min(0, "Cannot be negative")
+  .max(MAX_BUNDLE_COUNTER, `At most ${MAX_BUNDLE_COUNTER}`);
+const metricDate = z.iso.date("Enter a date as YYYY-MM-DD")
+  .refine((value) => !value.startsWith("0000-"), "Enter a valid year")
+  .refine((value) => value <= new Date().toISOString().slice(0, 10), "Metric date cannot be in the future");
 
 /**
  * Shared field definitions WITHOUT defaults. This matters: `.partial()` keeps a
@@ -49,6 +54,7 @@ const bundleFields = z.object({
   revenue: money,
   clicks: counter,
   conversions: counter,
+  metricDate: metricDate.optional(),
   notes: z.string().trim().max(5000, "At most 5000 characters").optional(),
   tagIds: z.array(id),
 });
@@ -72,7 +78,7 @@ export type BundleForm = z.infer<typeof bundleSchema>;
 /** PUT payload: every field is optional, at least one must be present. */
 export const bundleUpdateSchema = bundleFields
   .partial()
-  .refine((value) => Object.keys(value).length > 0, { message: "Nothing to update" });
+  .refine((value) => Object.keys(value).some((key) => key !== "metricDate"), { message: "Nothing to update" });
 export type BundleUpdateForm = z.infer<typeof bundleUpdateSchema>;
 
 export const statusPatchSchema = z.object({ status: bundleStatusSchema });
@@ -191,6 +197,15 @@ export const bundleSortValues = [
   "updatedAt",
 ] as const;
 
+// Timestamp columns have millisecond precision. A date picker sends a UTC
+// calendar day, while API clients can still send an exact timestamp.
+const inclusiveDateTo = z.preprocess(
+  (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? `${value}T23:59:59.999Z`
+    : value,
+  z.coerce.date().optional(),
+);
+
 export const bundleQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
@@ -205,7 +220,7 @@ export const bundleQuerySchema = z.object({
   roiMin: z.coerce.number().optional(),
   roiMax: z.coerce.number().optional(),
   dateFrom: z.coerce.date().optional(),
-  dateTo: z.coerce.date().optional(),
+  dateTo: inclusiveDateTo,
   sort: z.enum(bundleSortValues).default("createdAt"),
   order: z.enum(["asc", "desc"]).default("desc"),
   archived: booleanParam,
@@ -274,7 +289,7 @@ export const auditQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
   kind: z.enum(["change", "comment"]).optional(),
   dateFrom: z.coerce.date().optional(),
-  dateTo: z.coerce.date().optional(),
+  dateTo: inclusiveDateTo,
   order: z.enum(["asc", "desc"]).default("desc"),
 });
 export type AuditQuery = z.infer<typeof auditQuerySchema>;

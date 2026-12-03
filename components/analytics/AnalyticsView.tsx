@@ -13,9 +13,10 @@ import { StatusFunnel, funnelHeadline } from "@/components/analytics/StatusFunne
 import { TopBundlesPanel } from "@/components/analytics/TopBundlesPanel";
 import { toQuery } from "@/lib/api-client";
 import { useAnalyticsByBuyer, useAnalyticsByOffer, useAnalyticsSummary, type WindowState } from "@/hooks/useAnalytics";
-import { cn, formatCurrency, formatDayLabel, formatPercent, formatNumber } from "@/lib/utils";
+import { formatCurrency, formatPercent, formatNumber } from "@/lib/utils";
 
 const DEFAULT_DAYS = "30";
+const periodDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
 function readUrl(params: URLSearchParams): WindowState {
   const state: WindowState = {};
@@ -42,9 +43,11 @@ export function AnalyticsView() {
   const searchParams = useSearchParams();
   const [state, setState] = useState<WindowState>(() => readUrl(searchParams));
 
-  const summary = useAnalyticsSummary(state);
-  const buyers = useAnalyticsByBuyer(state);
-  const offers = useAnalyticsByOffer(state);
+  const { days, from, to } = state;
+  const periodState = { days, from, to };
+  const summary = useAnalyticsSummary(periodState);
+  const buyers = useAnalyticsByBuyer(periodState);
+  const offers = useAnalyticsByOffer(periodState);
 
   const update = (next: WindowState) => {
     const cleaned: WindowState = {};
@@ -55,27 +58,37 @@ export function AnalyticsView() {
     window.history.replaceState(null, "", `/analytics${toQuery(cleaned)}`);
   };
 
-  const data = summary.data;
+  const data = summary.isPlaceholderData ? undefined : summary.data;
   const period = data?.window;
-  const profitTone = !period ? "neutral" : data.totals.profit > 0 ? "positive" : data.totals.profit < 0 ? "negative" : "neutral";
+  const profit = data?.totals.profit ?? 0;
+  const profitTone = profit > 0 ? "positive" : profit < 0 ? "negative" : "neutral";
 
   return (
     <div className="space-y-4 md:space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+      <div className="space-y-3">
         <div className="space-y-1">
           <h1 className="text-xl font-semibold">Analytics</h1>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-sm text-muted-foreground" aria-live="polite">
             {period
-              ? `${formatDayLabel(period.from)} – ${formatDayLabel(period.to)} · ${period.days} days of daily metric rows, archived bundles included.`
-              : "Reading the period…"}
+              ? `${periodDate.formatRange(new Date(period.from), new Date(period.to))} · UTC`
+              : summary.isError ? null : "Loading period…"}
           </p>
         </div>
         <PeriodPicker state={state} defaultDays={DEFAULT_DAYS} onChange={update} />
       </div>
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {summary.isPending ? (
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Period totals">
+        {summary.isPending || summary.isPlaceholderData ? (
           [0, 1, 2, 3].map((key) => <Skeleton key={key} className="h-24 rounded-xl" />)
+        ) : summary.isError ? (
+          <p className="col-span-full text-sm text-destructive" role="alert">{summary.error.message}</p>
+        ) : data?.counts.inWindow === 0 ? (
+          <Card className="col-span-full border-dashed py-5 shadow-none">
+            <CardHeader>
+              <CardTitle>No data for this period</CardTitle>
+              <CardDescription>Choose another period or record dated metrics for a bundle.</CardDescription>
+            </CardHeader>
+          </Card>
         ) : data ? (
           <>
             <StatsCard
@@ -94,19 +107,22 @@ export function AnalyticsView() {
             <StatsCard
               title="Spent"
               value={formatCurrency(data.totals.spent)}
-              hint={`${data.totals.bundles} bundle${data.totals.bundles === 1 ? "" : "s"} spent in the period`}
+              hint={`${data.totals.bundles} bundle${data.totals.bundles === 1 ? "" : "s"} with recorded metrics`}
               icon={<PiggyBankIcon className="size-4" />}
             />
             <StatsCard
               title="Team ROI"
               value={formatPercent(data.totals.roi)}
-              hint={`Mean per bundle ${formatPercent(data.avgBundleRoi)}`}
+              hint={data.totals.spent > 0 ? `Mean per bundle ${formatPercent(data.avgBundleRoi)}` : "No spend recorded"}
               tone={data.totals.roi > 0 ? "positive" : data.totals.roi < 0 ? "negative" : "neutral"}
               icon={<PercentIcon className="size-4" />}
             />
           </>
-        ) : (
-          <div className="text-sm text-destructive sm:col-span-2 xl:col-span-4">{summary.error.message}</div>
+        ) : null}
+        {data && data.totals.spent > 0 && (
+          <p className="col-span-full text-xs text-muted-foreground">
+            {formatPercent(data.profitableShare)} of bundles with spend were profitable in this period.
+          </p>
         )}
       </section>
 
@@ -114,12 +130,9 @@ export function AnalyticsView() {
         <Card className="shadow-sm">
           <CardHeader className="px-4 pt-4 pb-2">
             <CardTitle className="text-sm">Profit by buyer</CardTitle>
-            <CardDescription className="text-xs">
-              Who carried the period. Negative bars are money the team will not see again.
-            </CardDescription>
           </CardHeader>
           <CardContent className="px-2 pb-3">
-            {buyers.isPending ? (
+            {buyers.isPending || buyers.isPlaceholderData ? (
               <Skeleton className="mx-2 mb-2 h-40 rounded-lg" />
             ) : buyers.isError ? (
               <p className="px-2 text-sm text-destructive">{buyers.error.message}</p>
@@ -132,12 +145,9 @@ export function AnalyticsView() {
         <Card className="shadow-sm">
           <CardHeader className="px-4 pt-4 pb-2">
             <CardTitle className="text-sm">Offer performance</CardTitle>
-            <CardDescription className="text-xs">
-              Spend against revenue per offer — the ratio alone hides the size of the bet.
-            </CardDescription>
           </CardHeader>
           <CardContent className="px-2 pb-3">
-            {offers.isPending ? (
+            {offers.isPending || offers.isPlaceholderData ? (
               <Skeleton className="mx-2 mb-2 h-40 rounded-lg" />
             ) : offers.isError ? (
               <p className="px-2 text-sm text-destructive">{offers.error.message}</p>
@@ -149,22 +159,19 @@ export function AnalyticsView() {
 
         <Card className="shadow-sm">
           <CardHeader className="px-4 pt-4 pb-2">
-            <CardTitle className="text-sm">From idea to scale</CardTitle>
-            <CardDescription className="text-xs">{data ? funnelHeadline(data.funnel) : "Counting the active bundles…"}</CardDescription>
+            <CardTitle className="text-sm">Current bundle statuses</CardTitle>
+            <CardDescription className="text-xs">All active bundles across dates</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3 px-4 pb-4">
-            {summary.isPending || !data ? (
+            {summary.isPending || summary.isPlaceholderData ? (
               <Skeleton className="h-40 rounded-lg" />
+            ) : !data ? (
+              <p className="text-sm text-muted-foreground">Bundle statuses are unavailable.</p>
             ) : (
               <>
+                <p className="text-xs text-muted-foreground">{funnelHeadline(data.funnel)}</p>
                 <StatusFunnel stages={data.funnel} />
                 <dl className="divide-y divide-border text-sm">
-                  <div className="flex items-center justify-between gap-3 py-2">
-                    <dt className="text-muted-foreground">Bundles in profit</dt>
-                    <dd className={cn("tabular-nums", data.profitableShare > 0 ? "text-success" : undefined)}>
-                      {data.profitableShare}% of those that spent
-                    </dd>
-                  </div>
                   <div className="flex items-center justify-between gap-3 py-2">
                     <dt className="text-muted-foreground">Archived</dt>
                     <dd className="tabular-nums">{data.counts.archived}</dd>
@@ -179,9 +186,6 @@ export function AnalyticsView() {
       <Card className="shadow-sm">
         <CardHeader className="px-4 pt-4 pb-2">
           <CardTitle className="text-sm">Top bundles for the period</CardTitle>
-          <CardDescription className="text-xs">
-            Same window as the cards above; the ranking is the period&apos;s own numbers, not the lifetime totals.
-          </CardDescription>
         </CardHeader>
         <CardContent className="px-4 pb-4">
           <TopBundlesPanel state={state} onChange={update} />

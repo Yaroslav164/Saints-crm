@@ -1,8 +1,9 @@
 import { cacheLife, cacheTag, revalidateTag } from "next/cache";
+import { applyBundleMetricChange, bundleMetricChange, initialBundleMetric } from "@/lib/bundle-metrics";
 import { prisma } from "@/lib/db";
 import { syncRoiAlerts } from "@/lib/notifications";
 import { canManageBundle, isAdmin, type CurrentUser } from "@/lib/dal";
-import { forbidden, notFound } from "@/lib/http";
+import { ApiError, forbidden, notFound } from "@/lib/http";
 import { calculateCR, calculateProfit, calculateROI, roundTo, formatDayKey, formatDayLabel } from "@/lib/utils";
 import type { BundleForm, BundleUpdateForm, BulkBundleForm, BundleQuery } from "@/lib/validations";
 import type { BundleActivityEntry, BundleDetail, BundleFacets, BundleListItem, BundlesResponse, CreatedComment, Option } from "@/types";
@@ -25,6 +26,15 @@ export const EXPORT_LIMIT = 5_000;
 
 const DERIVED_SORT_KEYS = ["roi", "cr", "profit"] as const;
 type DerivedSortKey = (typeof DERIVED_SORT_KEYS)[number];
+
+async function refreshBundleAlerts(bundleIds: string[]): Promise<void> {
+  try {
+    await syncRoiAlerts(bundleIds);
+  } catch (error) {
+    // The bundle transaction already committed. A failed alert must not invite a second write.
+    console.error("[bundle ROI alerts]", error);
+  }
+}
 
 const listSelect = {
   id: true,
@@ -339,7 +349,7 @@ async function finish(operations: Prisma.PrismaPromise<unknown>[], changes: Chan
   // status change that came with new numbers is checked against the current threshold.
   // Reading the ids back off `changes` covers every bulk action, because each one that
   // moves a value writes a row; a delete needs nothing, its alerts cascade with it.
-  if (affected > 0) await syncRoiAlerts([...new Set(changes.map((change) => change.bundleId))]);
+  if (affected > 0) await refreshBundleAlerts([...new Set(changes.map((change) => change.bundleId))]);
 
   return { affected, skipped: requested - affected };
 }
@@ -391,6 +401,7 @@ function diffBundle(before: BundleListItem, after: BundleListItem) {
 /** Creates a bundle. A buyer always owns their own row; only an admin may assign one. */
 export async function createBundle(user: CurrentUser, data: BundleForm): Promise<BundleListItem> {
   const userId = data.userId && isAdmin(user) ? data.userId : user.id;
+  const metric = initialBundleMetric(data);
 
   // Interactive transaction so the row and its "created" history entry commit
   // together. It does NOT silence the pg "already executing a query"
@@ -413,6 +424,7 @@ export async function createBundle(user: CurrentUser, data: BundleForm): Promise
         userId,
         geos: { connect: data.geoIds.map((geoId) => ({ id: geoId })) },
         tags: { connect: data.tagIds.map((tagId) => ({ id: tagId })) },
+        ...(metric ? { metrics: { create: metric } } : {}),
       },
       select: listSelect,
     });
@@ -427,25 +439,34 @@ export async function createBundle(user: CurrentUser, data: BundleForm): Promise
   revalidateTag("dashboard", { expire: 0 });
   // A bundle can be created already under the line — $500 spent against $300 revenue is
   // the common case for a row that was tested elsewhere first and logged afterwards.
-  await syncRoiAlerts([created.id]);
+  await refreshBundleAlerts([created.id]);
 
   return toBundleListItem(created);
 }
 
 /** Updates a bundle and writes one BundleChange per modified field. */
 export async function updateBundle(user: CurrentUser, id: string, patch: BundleUpdateForm): Promise<BundleListItem> {
-  const before = await prisma.bundle.findUnique({ where: { id }, select: listSelect });
-  if (!before) throw notFound("Bundle not found");
-  if (!canManageBundle(user, { userId: before.user.id })) {
-    throw forbidden("Only the owner or an admin can edit this bundle");
-  }
-  if (patch.userId && patch.userId !== before.user.id && !isAdmin(user)) {
-    throw forbidden("Only an admin can reassign a bundle");
-  }
-
-  // One transaction so the update and its per-field history cannot be split by a
-  // failure in between.
   const updated = await prisma.$transaction(async (tx) => {
+    // Serialize updates to this bundle so two writers cannot count the same change twice.
+    await tx.$queryRaw`SELECT id FROM "bundles" WHERE id = ${id} FOR UPDATE`;
+    const before = await tx.bundle.findUnique({ where: { id }, select: listSelect });
+    if (!before) throw notFound("Bundle not found");
+    if (!canManageBundle(user, { userId: before.user.id })) {
+      throw forbidden("Only the owner or an admin can edit this bundle");
+    }
+    if (patch.userId && patch.userId !== before.user.id && !isAdmin(user)) {
+      throw forbidden("Only an admin can reassign a bundle");
+    }
+
+    if (patch.clicks !== undefined || patch.conversions !== undefined) {
+      const clicks = patch.clicks ?? before.clicks;
+      const conversions = patch.conversions ?? before.conversions;
+      if (conversions > clicks) {
+        const message = "Conversions cannot exceed clicks";
+        throw new ApiError(422, message, { conversions: message });
+      }
+    }
+
     const row = await tx.bundle.update({
       where: { id },
       data: {
@@ -467,6 +488,24 @@ export async function updateBundle(user: CurrentUser, id: string, patch: BundleU
       select: listSelect,
     });
 
+    const metric = patch.metricDate && bundleMetricChange(row, before);
+    if (patch.metricDate && metric) {
+      const date = new Date(patch.metricDate);
+      const where = { bundleId_date: { bundleId: id, date } };
+      const daily = await tx.bundleMetric.findUnique({
+        where,
+        select: { spent: true, revenue: true, clicks: true, conversions: true },
+      });
+      const next = applyBundleMetricChange(daily, metric);
+      if ("error" in next) throw new ApiError(422, next.error, { metricDate: next.error });
+
+      await tx.bundleMetric.upsert({
+        where,
+        create: { bundleId: id, date, ...next },
+        update: next,
+      });
+    }
+
     const changes = diffBundle(toBundleListItem(before), toBundleListItem(row));
     if (changes.length > 0) {
       await tx.bundleChange.createMany({
@@ -480,7 +519,7 @@ export async function updateBundle(user: CurrentUser, id: string, patch: BundleU
   revalidateTag("dashboard", { expire: 0 });
   // The numbers moved here, so this is where a bundle crosses the alert line in either
   // direction: raised when it falls under, cleared when the correction got it back over.
-  await syncRoiAlerts([updated.id]);
+  await refreshBundleAlerts([updated.id]);
 
   return toBundleListItem(updated);
 }

@@ -27,13 +27,14 @@ export function TopBundlesPanel({ state, onChange }: { state: WindowState; onCha
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
-          Ranked on the window&apos;s own daily rows; a bundle without spend is left out — nothing proves its ROI.
+          Ranked by ROI for bundles with recorded spend in the period.
         </p>
         <div className="flex gap-1">
           <Button
             type="button"
             size="sm"
             variant={best ? "default" : "outline"}
+            aria-pressed={best}
             onClick={() => onChange({ ...state, order: "desc" })}
           >
             <ArrowUpIcon />
@@ -43,6 +44,7 @@ export function TopBundlesPanel({ state, onChange }: { state: WindowState; onCha
             type="button"
             size="sm"
             variant={best ? "outline" : "default"}
+            aria-pressed={!best}
             onClick={() => onChange({ ...state, order: "asc" })}
           >
             <ArrowDownIcon />
@@ -51,7 +53,7 @@ export function TopBundlesPanel({ state, onChange }: { state: WindowState; onCha
         </div>
       </div>
 
-      {query.isPending ? (
+      {query.isPending || query.isPlaceholderData ? (
         <div className="space-y-2">
           {[0, 1, 2, 3].map((row) => (
             <Skeleton key={row} className="h-10 w-full rounded-lg" />
